@@ -1,0 +1,7 @@
+{
+  "id": "example",
+  "name": "Unknown Field",
+  "baseUrl": "https://example.com",
+  "api": "openai-completions",
+  "endpoint": "https://example.com"
+}

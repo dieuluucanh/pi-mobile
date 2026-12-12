@@ -1,0 +1,11 @@
+packages:
+  - packages/*
+  - apps/*
+
+nodeLinker: hoisted
+engineStrict: true
+saveExact: true
+
+# No lifecycle scripts are granted by default in F0. Every dependency that
+# needs one must be reviewed and added here with recorded evidence first.
+onlyBuiltDependencies: []

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+pnpm-lock.yaml
+DIRECTOR.md
+.pi/
+agent/
+
+# Upstream-verbatim Pi reference samples (see fixtures/pi/PROVENANCE.md).
+# Prettier's JSON/Markdown rewrites would change the retained source bytes and
+# every recorded fixture hash, so these exact paths stay unformatted. Product
+# source and the remaining fixtures are still checked.
+fixtures/pi/models.json
+fixtures/pi/profile-agents.md
+fixtures/pi/prompt-template.md

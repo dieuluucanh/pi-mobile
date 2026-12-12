@@ -1,0 +1,5 @@
+{
+  "name": "Missing Identifier",
+  "baseUrl": "https://example.com",
+  "api": "openai-completions"
+}

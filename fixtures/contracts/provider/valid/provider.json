@@ -1,0 +1,9 @@
+{
+  "id": "local-openai",
+  "name": "Local OpenAI",
+  "baseUrl": "http://192.168.1.10:1234",
+  "api": "openai-completions",
+  "headers": { "x-client": "pi-mobile" },
+  "options": { "timeoutMs": 30000 },
+  "allowLanHttp": false
+}

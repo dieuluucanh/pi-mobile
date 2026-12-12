@@ -1,0 +1,19 @@
+{
+  "id": "mem-0001",
+  "kind": "fact",
+  "scope": {
+    "kind": "workspace",
+    "workspaceId": "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
+  },
+  "title": "Preferred editor",
+  "body": "The user prefers a dark interface.",
+  "provenance": {
+    "source": "user",
+    "sessionId": "s-1",
+    "createdAt": "2026-12-10T00:00:00.000Z"
+  },
+  "tags": ["preference"],
+  "confidence": 0.8,
+  "pinned": false,
+  "extensions": { "sourceApp": "fixture", "reviewed": true }
+}

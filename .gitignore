@@ -1,2 +1,29 @@
+# Private harness/profile roots (anchored, must stay ignored)
 /.pi/
 /agent/
+
+# Dependencies and package-manager caches
+node_modules/
+.pnpm-store/
+
+# Build output and caches
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.expo/
+.vite/
+.turbo/
+.eslintcache
+.prettiercache
+
+# Local environment files (examples are tracked)
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs and OS metadata
+*.log
+.DS_Store
+Thumbs.db

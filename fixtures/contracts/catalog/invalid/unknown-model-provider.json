@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "local-openai",
+      "name": "Local OpenAI",
+      "baseUrl": "http://192.168.1.10:1234",
+      "api": "openai-completions",
+      "allowLanHttp": false
+    }
+  ],
+  "models": [
+    {
+      "id": "tiny-text",
+      "provider": "missing-provider",
+      "input": ["text"],
+      "contextWindow": 8192,
+      "maxOutputTokens": 2048,
+      "source": "declared"
+    }
+  ]
+}

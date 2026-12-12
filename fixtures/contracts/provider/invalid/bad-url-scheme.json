@@ -1,0 +1,6 @@
+{
+  "id": "example",
+  "name": "Bad Scheme",
+  "baseUrl": "ftp://example.com",
+  "api": "openai-completions"
+}

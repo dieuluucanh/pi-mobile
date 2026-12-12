@@ -1,0 +1,11 @@
+{
+  "id": "mem-0004",
+  "kind": "fact",
+  "scope": { "kind": "global" },
+  "title": "Unknown Source",
+  "body": "",
+  "provenance": { "source": "telepathy", "createdAt": "2026-12-10T00:00:00.000Z" },
+  "tags": [],
+  "confidence": 0.5,
+  "pinned": false
+}

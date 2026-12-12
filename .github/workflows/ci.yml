@@ -1,0 +1,74 @@
+# Hosted CI is authored but NOT RUN. It mirrors the local check list; the
+# acceptance packet records which lines remain unverified.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-latest
+    steps:
+      # Action pins are full commit SHAs. Pin source for both:
+      # pi-desktop/.github/workflows/checks.yml (secondary reference, outside
+      # this repository); NOT yet operator-verified for this repository.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Install
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: corepack pnpm lint
+
+      - name: Typecheck
+        run: corepack pnpm typecheck
+
+      - name: Test
+        run: corepack pnpm test
+
+      - name: Build
+        run: corepack pnpm build
+
+      - name: Format check
+        run: corepack pnpm format:check
+
+      - name: Docs check
+        run: corepack pnpm check:docs
+
+      - name: Repository guard
+        run: corepack pnpm check:repo
+
+      # Valid in a committed checkout; unverified because hosted CI is NOT RUN.
+      - name: Fixture guard
+        run: corepack pnpm check:fixtures --verify-index
+
+      - name: Guard self-check
+        run: corepack pnpm check:guards
+
+      - name: Dist check
+        run: corepack pnpm check:dist
+
+      - name: Purity check
+        run: corepack pnpm check:purity
+
+      - name: Process tree check
+        run: corepack pnpm check:process-tree
+
+      - name: Expo check
+        env:
+          EXPO_OFFLINE: '1'
+          EXPO_NO_TELEMETRY: '1'
+        run: corepack pnpm check:expo

@@ -1,0 +1,10 @@
+{
+  "profile_id": "general-assistant",
+  "name": "General Assistant",
+  "model": { "provider": "local-openai", "model": "tiny-text" },
+  "fallbackModels": [{ "provider": "backup-anthropic", "model": "small-text" }],
+  "systemPrompt": "Be helpful.",
+  "memory": "workspace",
+  "tools": { "enabled": false },
+  "preprocessing": { "enabled": false, "label": "none" }
+}

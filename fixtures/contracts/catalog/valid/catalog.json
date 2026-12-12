@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "local-openai",
+      "name": "Local OpenAI",
+      "baseUrl": "http://192.168.1.10:1234",
+      "api": "openai-completions",
+      "allowLanHttp": false
+    },
+    {
+      "id": "backup-anthropic",
+      "name": "Backup Anthropic",
+      "baseUrl": "https://api.example.com",
+      "api": "anthropic-messages",
+      "allowLanHttp": false
+    }
+  ],
+  "models": [
+    {
+      "id": "tiny-text",
+      "provider": "local-openai",
+      "input": ["text"],
+      "contextWindow": 8192,
+      "maxOutputTokens": 2048,
+      "source": "declared"
+    },
+    {
+      "id": "small-text",
+      "provider": "backup-anthropic",
+      "input": ["text", "image"],
+      "contextWindow": 100000,
+      "maxOutputTokens": 8192,
+      "source": "declared"
+    }
+  ]
+}

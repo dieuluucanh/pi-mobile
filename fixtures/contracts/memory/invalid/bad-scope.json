@@ -1,0 +1,11 @@
+{
+  "id": "mem-0003",
+  "kind": "fact",
+  "scope": { "kind": "workspace" },
+  "title": "Missing Workspace",
+  "body": "",
+  "provenance": { "source": "user", "createdAt": "2026-12-10T00:00:00.000Z" },
+  "tags": [],
+  "confidence": 0.5,
+  "pinned": false
+}

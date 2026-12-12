@@ -1,0 +1,11 @@
+{
+  "id": "mem.0001",
+  "kind": "fact",
+  "scope": { "kind": "global" },
+  "title": "Unsafe Record Key",
+  "body": "",
+  "provenance": { "source": "user", "createdAt": "2026-12-10T00:00:00.000Z" },
+  "tags": [],
+  "confidence": 0.5,
+  "pinned": false
+}

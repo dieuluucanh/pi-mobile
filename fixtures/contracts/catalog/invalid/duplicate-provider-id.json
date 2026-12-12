@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "local-openai",
+      "name": "First",
+      "baseUrl": "http://192.168.1.10:1234",
+      "api": "openai-completions",
+      "allowLanHttp": false
+    },
+    {
+      "id": "local-openai",
+      "name": "Second",
+      "baseUrl": "http://192.168.1.11:1234",
+      "api": "openai-completions",
+      "allowLanHttp": true
+    }
+  ],
+  "models": []
+}

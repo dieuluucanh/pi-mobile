@@ -1,0 +1,6 @@
+{
+  "id": "example",
+  "name": "Unknown Protocol",
+  "baseUrl": "https://example.com",
+  "api": "openai-chat"
+}

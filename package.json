@@ -1,0 +1,37 @@
+{
+  "name": "pi-mobile",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.0.0 <25.0.0",
+    "pnpm": ">=10.0.0 <11.0.0"
+  },
+  "scripts": {
+    "clean": "node tooling/clean.mjs",
+    "build": "node tooling/clean.mjs && tsc -p packages/core/tsconfig.build.json && corepack pnpm --filter @pi-mobile/web run build && node tooling/check-dist.mjs",
+    "lint": "node tooling/clean.mjs && tsc -p packages/core/tsconfig.build.json && eslint .",
+    "typecheck": "node tooling/clean.mjs && tsc -p packages/core/tsconfig.build.json && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/core/tsconfig.test.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit && tsc -p apps/mobile/tsconfig.json --noEmit",
+    "test": "node tooling/clean.mjs && tsc -p packages/core/tsconfig.build.json && vitest run",
+    "check:docs": "node tooling/clean.mjs && tsc -p packages/core/tsconfig.build.json && node tooling/capability-matrix/generate.mjs --self-test && node tooling/capability-matrix/generate.mjs --check",
+    "check:dist": "node tooling/check-dist.mjs",
+    "check:purity": "node tooling/check-purity.mjs",
+    "check:expo": "node tooling/check-expo.mjs",
+    "check:process-tree": "node tooling/probe-process-tree.mjs",
+    "check:repo": "node tooling/check-repo.mjs",
+    "check:guards": "node tooling/guard-probes.mjs",
+    "check:fixtures": "node tooling/clean.mjs && tsc -p packages/core/tsconfig.build.json && node tooling/check-fixtures.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.16.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "7.3.8",
+    "vitest": "5.1.2"
+  }
+}

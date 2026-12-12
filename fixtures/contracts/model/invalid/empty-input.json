@@ -1,0 +1,8 @@
+{
+  "id": "tiny-text",
+  "provider": "local-openai",
+  "input": [],
+  "contextWindow": 8192,
+  "maxOutputTokens": 2048,
+  "source": "declared"
+}

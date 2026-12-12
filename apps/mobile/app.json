@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "Pi-Mobile",
+    "slug": "pi-mobile",
+    "scheme": "pi-mobile",
+    "version": "0.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.dieuluucanh.pimobile"
+    },
+    "android": {
+      "package": "com.dieuluucanh.pimobile"
+    },
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

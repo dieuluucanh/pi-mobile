@@ -1,0 +1,3 @@
+# Normalize text checkouts to LF, but pin the product authority byte-for-byte.
+* text=auto eol=lf
+DIRECTOR.md -text

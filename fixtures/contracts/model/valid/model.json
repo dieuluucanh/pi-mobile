@@ -1,0 +1,11 @@
+{
+  "id": "tiny-text",
+  "provider": "local-openai",
+  "name": "Tiny Text",
+  "input": ["text"],
+  "contextWindow": 8192,
+  "maxOutputTokens": 2048,
+  "thinking": { "low": "1024" },
+  "cost": { "inputPerMTok": 0, "outputPerMTok": 0 },
+  "source": "declared"
+}

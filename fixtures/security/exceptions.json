@@ -1,0 +1,47 @@
+[
+  {
+    "path": "fixtures/security/credential-header.txt",
+    "rule": "scan.bearer-token",
+    "sha256": "c5d423edb57a1761ce4c6dc5d8fd10627733898b6f7f59cc9bc70b44cc59a23d"
+  },
+  {
+    "path": "fixtures/security/credential-header.txt",
+    "rule": "scan.credential-header",
+    "sha256": "c5d423edb57a1761ce4c6dc5d8fd10627733898b6f7f59cc9bc70b44cc59a23d"
+  },
+  {
+    "path": "fixtures/security/credential-json.json",
+    "rule": "scan.credential-json",
+    "sha256": "90f540905afc63022f851038d5fec1bb8dce5a4e5d071abd76bb7f6a399c2620"
+  },
+  {
+    "path": "fixtures/security/escaped-key.json",
+    "rule": "scan.credential-json",
+    "sha256": "dc25ee59376cceda63902d85659c2e07d5bca6bd7ae0a212bda771aa7cbaab6b"
+  },
+  {
+    "path": "fixtures/security/jwt.txt",
+    "rule": "scan.jwt",
+    "sha256": "513486bee698633139b2a8380e83cb4e25cc2bf6bad2c13ac7cd82fb15f86b25"
+  },
+  {
+    "path": "fixtures/security/key-value.txt",
+    "rule": "scan.key-value-credential",
+    "sha256": "e01d6e08b8abf7dabac6ff86811fc9b8b70263c9b8a9e22f7e3fdf5d50bf01f3"
+  },
+  {
+    "path": "fixtures/security/known-token.txt",
+    "rule": "scan.known-token-prefix",
+    "sha256": "7d34402292fde4b6741e18d1f8122827824ae41ad896980a9ed9fd3b7780d8b3"
+  },
+  {
+    "path": "fixtures/security/private-key.txt",
+    "rule": "scan.pem-private-key",
+    "sha256": "4d23dbd266c42ed6a8ed865c4645a5d8cda10ac7c7f3891ffa564142865f5626"
+  },
+  {
+    "path": "fixtures/security/url-userinfo.txt",
+    "rule": "scan.url-userinfo",
+    "sha256": "eca2f88948512794b83128f65b392e61ac438aa06d749724c1be7de07e15bd6b"
+  }
+]
