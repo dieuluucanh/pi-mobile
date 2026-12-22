@@ -1,5 +1,11 @@
 # Hosted CI is authored but NOT RUN. It mirrors the local check list; the
 # acceptance packet records which lines remain unverified.
+#
+# Browser e2e decision (F1): this workflow installs Chromium
+# (`playwright install --with-deps chromium`) and runs the Web `test:e2e` suite,
+# together with the storage-dependent `check:storage-fixtures` and
+# `corpus:check`. None of these lines has run on hosted CI in this environment;
+# the local run recorded in docs/acceptance/F1.md is the evidence.
 name: ci
 
 on:
@@ -39,8 +45,20 @@ jobs:
       - name: Test
         run: corepack pnpm test
 
+      - name: Storage fixture check
+        run: corepack pnpm check:storage-fixtures
+
+      - name: Corpus check
+        run: corepack pnpm corpus:check
+
       - name: Build
         run: corepack pnpm build
+
+      - name: Install Playwright Chromium
+        run: corepack pnpm --filter @pi-mobile/web exec playwright install --with-deps chromium
+
+      - name: Web end-to-end tests
+        run: corepack pnpm --filter @pi-mobile/web test:e2e
 
       - name: Format check
         run: corepack pnpm format:check

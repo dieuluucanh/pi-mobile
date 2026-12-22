@@ -1,0 +1,6 @@
+data: {"choices":[{"delta":{"content":"partial"}}]}
+
+data: {"choices":[{"delta":{"content":"must not appear"}}]}
+
+data: [DONE]
+

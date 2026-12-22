@@ -1,0 +1,60 @@
+{
+  "database": "pi-mobile-fixtures",
+  "stores": [
+    {
+      "indexes": [{ "keyPath": "workspace_id", "name": "workspace_id", "unique": false }],
+      "keyPath": "memory_id",
+      "name": "memory",
+      "records": []
+    },
+    {
+      "indexes": [],
+      "keyPath": "key",
+      "name": "meta",
+      "records": [
+        "{\"key\":\"schema_revision\",\"value\":{\"key\":\"schema_revision\",\"value\":\"3\"}}"
+      ]
+    },
+    {
+      "indexes": [],
+      "keyPath": "scope",
+      "name": "provider_catalog",
+      "records": [
+        "{\"key\":\"global\",\"value\":{\"ciphertext\":{\"$bytes\":\"20bc5b3037c01800e186e8d3faa30c3fa40345eb6527db9f95de23e71f45d2448afa9e30d7e395d98639555cebe66019bf0e54fbe3d3eac3c6380ece5edbe9a19e21ef764ea08374002cf8b448bcaa881ba40f3d300d432b84f0e26d25fc43ba58eea6cce9e383d3e3ae8fa403010cc9ee8d642e146e50fcaa42042972697137ba543a7430a2e0f7986ab0d780f1b8411e09103f144d04e92016c3be0c4e52074f8fbf34d1c2741f62abdb37d9529e9ad95e66594f1c4674c4131049f9107fb78afca600713ec7ede1d291cc03ac5d506e7e372b8e02d8c85092101b70c03ccb8d49ce26ef77d7e2e0a9a185ba19c0c65d22a05e9df492c790c3a9cb29de59c56370484bb4c73cc49b25e954953f6b97acf1b7c3f70f4298b6aa27ae7f60d1b587d3b7296cc26aff4cc28eee7626100ee9ba16e7094b9e16bd7adece0567e21fee3e7638f515019bdcbbaa9cf89758b9aea21f00587bc517a9d39ae811318325b1f2b36911e8cf2c42fe3702e43a10da15aa2fb63a2d\"},\"nonce\":{\"$bytes\":\"72792663a92809da7ab60bc0\"},\"revision\":1,\"scope\":\"global\",\"tag\":{\"$bytes\":\"fa718d398751b95e6d3a9d5889509156\"}}}"
+      ]
+    },
+    {
+      "indexes": [],
+      "keyPath": "secret_ref",
+      "name": "provider_secrets",
+      "records": [
+        "{\"key\":\"sref_fixtureSecretRef00000001\",\"value\":{\"ciphertext\":{\"$bytes\":\"2ff1db692fb055fd5136123de6496bcc9e809f3e0e749add9d\"},\"nonce\":{\"$bytes\":\"8a2fe7d4583720ddfb4c81cf\"},\"revision\":1,\"secret_ref\":\"sref_fixtureSecretRef00000001\",\"tag\":{\"$bytes\":\"64ba5acf5aaacaeab40cbbb4eecb56f1\"}}}"
+      ]
+    },
+    {
+      "indexes": [{ "keyPath": "workspace_id", "name": "workspace_id", "unique": false }],
+      "keyPath": ["workspace_id", "session_id"],
+      "name": "sessions",
+      "records": [
+        "{\"key\":[\"3f2504e0-4f89-41d3-9a0c-0305e82c3301\",\"9b2f6c1a-7d3e-4a58-8c90-1f2e3d4c5b6a\"],\"value\":{\"ciphertext\":{\"$bytes\":\"1c372d4c22b51e8a65c76b5dd064819644525881eb4667d6a2f28e314060b63e927250c669254465c4252d1abc7c47ae2a63e5d5b59b60b7e8554bd9bc65c553a6297a11d21e586be10dc633aa23a19765aada53626cc982004dd42625f2d19b0ab8da000a5ca690e0451a0c2a4483b4197770e6d658d37a602a1152ba25869c6d80afefb983a078aa921c810dadffed5b289b8c542851fa5fad76c4a55c8196204abc2805663dbb514854e601709514b578f4cc14e05bd5965332347498a6d6cb33a19284fd1580ec5b7364570d641ca6912d977b7fa6f1b529f47a587830cfe2861bce4e6e046fa95fc90f8863342b3088481bcaa60fb2add81cd7d79c46daa7d86f298f0e5887478522e61b4f1d74e906e5d275a79a423715a362d08553727b4a4670b8644fe30c339110dade371b1943dc9b4a8e3488fa584237b7a73aa0178405279887e096d278ad446e39682cd927adf312396774c24b6930a84c650e94e9381ae07fc6bf673cdd2596b4f9272a2cf3c1ffa8a7e64c25115d206b5cb20cd74aa5535fdbce7419c37c4117ce37050273bd0d68eace1f970dad5290885ed15bdae7053c69c326d6303dfc1799734c1eadf7f447ac1ecf492b458380753e510edc3ed266e8335b08d378cc3eaf2283522220a36a2da1a1d5ddcaae92d59a6cf0b697d709872288824ba786dac265517e23ccd8e3396cfe2953ec5e562e31555d0c460864ab7645716096eca3f16201fd60df32b69fddb6a19614d856eca1957f57c979b791c0183168bd36bff4880d8035fb59578a6d3b7298b59eff5a1efc44a71c464c5c9f41911c6e1cd81e31bbb9271576aa525c8852e416b8b8599d41243cc567ccecb6a82f1f09a0a4ccacff462d842ca21918d102962e3435acc1b4b88c097ccaba0e5d88ccae7e3ad90132c9a16248e1056e5fd278f80cca234ecd6bfa496416cd014dda9cd34d\"},\"nonce\":{\"$bytes\":\"6e58d5d7557f648020b65350\"},\"revision\":1,\"session_id\":\"9b2f6c1a-7d3e-4a58-8c90-1f2e3d4c5b6a\",\"tag\":{\"$bytes\":\"da2e79b185dea2c93932e19b60eedac0\"},\"workspace_id\":\"3f2504e0-4f89-41d3-9a0c-0305e82c3301\"}}"
+      ]
+    },
+    {
+      "indexes": [],
+      "keyPath": "vault_id",
+      "name": "vault",
+      "records": [
+        "{\"key\":1,\"value\":{\"envelope\":\"{\\\"version\\\":1,\\\"keySource\\\":\\\"passphrase\\\",\\\"kdf\\\":{\\\"id\\\":\\\"PBKDF2-HMAC-SHA-256\\\",\\\"salt\\\":\\\"cnkmY6koCdp6tgvAii_n1A\\\",\\\"iterations\\\":600000},\\\"wrap\\\":{\\\"nonce\\\":\\\"69pE-lQTurdF5AcR\\\",\\\"wrappedDataKey\\\":\\\"O07FRrCd2OVll3YjV5ZH_umY3vD4dSQ7gOnmmG8eeG4\\\",\\\"tag\\\":\\\"UsKOt5dbjXhB_zwdEUdpbA\\\",\\\"aad\\\":\\\"pi-mobile:vault:v1:wrap\\\"},\\\"verifier\\\":{\\\"nonce\\\":\\\"jHAfTfZmHFCVTNsE\\\",\\\"ciphertext\\\":\\\"_diVz8HrCobFa2Y4TNjKwgTEXN4GZloRZYXa5m8qsPpk\\\",\\\"tag\\\":\\\"D4jpx9eqAc80Z5DTJZMWPQ\\\"}}\",\"vault_id\":1,\"version\":1}}"
+      ]
+    },
+    {
+      "indexes": [],
+      "keyPath": "workspace_id",
+      "name": "workspaces",
+      "records": [
+        "{\"key\":\"3f2504e0-4f89-41d3-9a0c-0305e82c3301\",\"value\":{\"ciphertext\":{\"$bytes\":\"e8dc455a35e909acfcb6192924669d3e705daba25a89db6bf17cabda6de3d43c716c565a77f320e94e51e3a88ef8f11e94eb8bea16baffa55b06eee60fbcc34d58b57a558751f6c0c6784dc78bbead3ce35c64e841156e6618485040f1f79aa28585ffe319ee229ce3a14554ed87a15294ebf1b3aa59eac7b1829a73e5125c75e1bb15cec8deb95797e94a6d56c7c44cdcb616c1b3a1b7b935980f9cec99320d2e88acdcb678dd3919637f5bd3a5e5ff315f89d3257579811fc89e26b92d4f45972ee4e93bba69e77a4778b382c5a9a3d3fbec8815f106958912896763071bbc6b8ec3f1fa50c82653e4ec4c40dec95fdfcc46e3af31c63cdd0ca3c6e965b3434325eb4dedd28cc6e257229b491e0a2cfbac497b094658d02c0d599a3d6823c4b8fba06c28ddad621bd42f64fb80f0396b6b17c2505f32105f58aa03a8458330ebba4910dbad728698c26edfd8e05f56d2826aadf53c518c695ebd2251dfb68d9c33a8d497fd0e4ac0d6a70a557a2f9e3691c1a58f15774d7b20637a132280471cf87e47f8e11f43b5ef54b8bc3fb97830214c19a604fdfa94b88256c73fd850a62bb4f6cd1f72b3cba3af955d7c148efa4770397dc35a3df1e3f0e0880fe8935399fd6554bb623d4d994b025faec3b5b707bce77160d825a864e56dd2e96a0f4a68b3b2df7bca92cce20f1f3c3a7a32bd2b0000a1ade3160c7c\"},\"nonce\":{\"$bytes\":\"04eaa8fbc3f341cb3ed43104\"},\"revision\":2,\"tag\":{\"$bytes\":\"22034a679b47a017193b453f9eedffac\"},\"workspace_id\":\"3f2504e0-4f89-41d3-9a0c-0305e82c3301\"}}"
+      ]
+    }
+  ],
+  "version": 3
+}

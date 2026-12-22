@@ -9,12 +9,17 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.dieuluucanh.pimobile"
+      "bundleIdentifier": "com.dieuluucanh.pimobile",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
     },
     "android": {
       "package": "com.dieuluucanh.pimobile"
     },
-    "plugins": ["expo-router"],
+    "plugins": ["expo-router", ["expo-secure-store", { "configureAndroidBackup": true }]],
     "experiments": {
       "typedRoutes": true
     }

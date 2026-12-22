@@ -4,5 +4,12 @@
     "noEmit": true,
     "strict": true
   },
-  "include": ["app/**/*.ts", "app/**/*.tsx", "expo-env.d.ts"]
+  "include": [
+    "app/**/*.ts",
+    "app/**/*.tsx",
+    "lib/**/*.ts",
+    "components/**/*.tsx",
+    "tokens.ts",
+    "expo-env.d.ts"
+  ]
 }

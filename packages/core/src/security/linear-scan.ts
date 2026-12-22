@@ -13,6 +13,8 @@ export const MAX_PEM_LABEL_LENGTH = 64;
 export const MAX_URL_SCHEME_LENGTH = 32;
 export const MAX_JSON_CREDENTIAL_KEY_LENGTH = 64;
 
+import { isSecretRef } from './secret-ref.js';
+
 const PEM_BEGIN = '-----BEGIN ';
 const PEM_DELIMITER = '-----';
 
@@ -330,9 +332,16 @@ export function findJsonCredentialAssignment(
 
     if (valueCode === 34 /* " */ || valueCode === 39 /* ' */) {
       const valueEndQuote = findClosingQuote(text, valueStart + 1, valueCode, text.length);
-      return valueEndQuote === -1
-        ? { start: keyStart, valueStart, valueEnd: text.length, closed: false }
-        : { start: keyStart, valueStart, valueEnd: valueEndQuote + 1, closed: true };
+      if (valueEndQuote === -1) {
+        return { start: keyStart, valueStart, valueEnd: text.length, closed: false };
+      }
+      // A well-formed SecretRef is opaque metadata, not a secret value. Only
+      // the reference itself is exempt; the surrounding object is still scanned.
+      if (isSecretRef(text.slice(valueStart + 1, valueEndQuote))) {
+        index = valueEndQuote + 1;
+        continue;
+      }
+      return { start: keyStart, valueStart, valueEnd: valueEndQuote + 1, closed: true };
     }
 
     if (valueCode === 123 /* { */ || valueCode === 91 /* [ */) {
@@ -354,6 +363,10 @@ export function findJsonCredentialAssignment(
     }
     if (valueEnd === valueStart) {
       index = valueStart + 1;
+      continue;
+    }
+    if (isSecretRef(text.slice(valueStart, valueEnd))) {
+      index = valueEnd;
       continue;
     }
     return { start: keyStart, valueStart, valueEnd, closed: true };

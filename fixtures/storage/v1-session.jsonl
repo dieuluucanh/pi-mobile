@@ -1,0 +1,3 @@
+{"type":"session","version":3,"id":"9b2f6c1a-7d3e-4a58-8c90-1f2e3d4c5b6a","timestamp":"2026-01-02T03:04:05.000Z","cwd":"pi-mobile://workspace/3f2504e0-4f89-41d3-9a0c-0305e82c3301"}
+{"type":"message","id":"9b2f6c1a-7d3e-4a58-8c90-1f2e3d4c5b6a#1","parentId":null,"timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":"Summarize the fixture workspace.","timestamp":1767323046000}}
+{"type":"message","id":"9b2f6c1a-7d3e-4a58-8c90-1f2e3d4c5b6a#2","parentId":"9b2f6c1a-7d3e-4a58-8c90-1f2e3d4c5b6a#1","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","content":"The fixture workspace is synthetic and contains no user data.","timestamp":1767323047000}}

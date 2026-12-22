@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "keySource": "passphrase",
+  "kdf": { "id": "PBKDF2-HMAC-SHA-256", "salt": "cnkmY6koCdp6tgvAii_n1A", "iterations": 600000 },
+  "wrap": {
+    "nonce": "69pE-lQTurdF5AcR",
+    "wrappedDataKey": "O07FRrCd2OVll3YjV5ZH_umY3vD4dSQ7gOnmmG8eeG4",
+    "tag": "UsKOt5dbjXhB_zwdEUdpbA",
+    "aad": "pi-mobile:vault:v1:wrap"
+  },
+  "verifier": {
+    "nonce": "jHAfTfZmHFCVTNsE",
+    "ciphertext": "_diVz8HrCobFa2Y4TNjKwgTEXN4GZloRZYXa5m8qsPpk",
+    "tag": "D4jpx9eqAc80Z5DTJZMWPQ"
+  }
+}

@@ -65,6 +65,12 @@ fields; archive roles, counts, hashes and materialization are derived separately
 projections such as `prompts/` and `config/model-profile.json` are projections of the same
 contracts, not additional authorities.
 
+In F1 storage, each stored session payload is exactly a Pi JSONL document (header plus entries)
+produced and consumed only through this codec, and it lives in a separate encrypted record. The
+workspace document holds only the session index entry (id, title, archive flag, timestamps), so
+listing decrypts the small index and never a payload. The mobile and Web shells never write a Pi
+session file; session bytes reach storage only through the codec.
+
 Version mapping is explicit and one-way: Pi's session header `version` is a Pi format version, not
 the product `schemaVersion`. The product schema is `1`; the Pi header is `3`. They are independent,
 and no Pi tag is encoded inside a product contract. A Pi upgrade never silently changes the product
@@ -195,6 +201,8 @@ F5 owns the real import/export flow, and this document does not claim it:
 - Round-trip tests over the reference corpus and the as-shipped fixtures.
 
 F0 delivers the contracts, the bounded codec and the security primitives those flows will use.
+F1 persists Pi JSONL session payloads through the same codec; that is local storage, not
+import/export, and it does not claim any F5 flow.
 
 ## 10. No universal compatibility claim
 

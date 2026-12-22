@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": []
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/test-support/**",
+    "src/adapters/**",
+    "src/web.ts",
+    "src/expo.ts",
+    "src/node.ts"
+  ]
+}

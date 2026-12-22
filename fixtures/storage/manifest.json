@@ -1,0 +1,57 @@
+{
+  "fixtureSet": "storage",
+  "schemaRevision": 3,
+  "generator": { "node": "v24.22.2", "sqlite": "3.53.4" },
+  "deterministicPort": "counter-based SplitMix-style byte stream; generation-only and never used by product code",
+  "logicalHash": "SHA-256 over sorted SQLite table rows or canonical IndexedDB JSON; raw artifact bytes are never compared across environments",
+  "entries": [
+    {
+      "path": "v1-workspace.json",
+      "bytes": 644,
+      "kind": "json",
+      "sha256": "1e729b74072dc264865cf27e616916ddb976332888c1fbde0eb3e741e5e0b59c"
+    },
+    {
+      "path": "v1-session.jsonl",
+      "bytes": 685,
+      "kind": "jsonl",
+      "sha256": "2e081c24ff1fa57503731d22f94d00ea597a2c63839e276326eaea5561e447a7"
+    },
+    {
+      "path": "v1-vault-envelope.json",
+      "bytes": 495,
+      "kind": "json",
+      "sha256": "b5052f0baf750881f0508ab93f054712c10a8c80a64ae5434d23b8ab16c30e33"
+    },
+    {
+      "path": "v1-store.sqlite.b64",
+      "bytes": 43693,
+      "kind": "sqlite-base64",
+      "logicalSha256": "05efee8b4743044cac79a31abf94dbec8426e2c11e074904437b8263341fa058"
+    },
+    {
+      "path": "v2-store.sqlite.b64",
+      "bytes": 65537,
+      "kind": "sqlite-base64",
+      "logicalSha256": "7819a6246c5c1beebd493d6e297ef454c24a66e3248a3a8ab5218016c190875b"
+    },
+    {
+      "path": "v2-store.idb.json",
+      "bytes": 4603,
+      "kind": "indexeddb-json",
+      "logicalSha256": "308048c151d89b37ce731756c3bbe690cc0a78e3432ea16be73a0d0989ad91d6"
+    },
+    {
+      "path": "v3-store.sqlite.b64",
+      "bytes": 87385,
+      "kind": "sqlite-base64",
+      "logicalSha256": "9604c37a5bdc5e465caeda3653803a9663367d40d3b4766b67b329dba4c9e197"
+    },
+    {
+      "path": "v3-store.idb.json",
+      "bytes": 6143,
+      "kind": "indexeddb-json",
+      "logicalSha256": "53676ea3448f805105055fb54b37af4a9af1b74b26248a64a1cf909871236e2e"
+    }
+  ]
+}

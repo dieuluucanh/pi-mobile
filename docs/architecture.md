@@ -15,13 +15,13 @@ catalogue), [`docs/pi-compat.md`](pi-compat.md) (Pi compatibility and mapping), 
 
 The repository is a TypeScript monorepo with one pure-TS core and thin platform shells.
 
-| Path               | Owns                                                                                                      | Runtime rule                                                               |
-| ------------------ | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `packages/core`    | Contracts, precedence, the Pi JSONL codec, security primitives, endpoint classification, capability table | Pure, portable, I/O-free; no product runtime, no network, no platform APIs |
-| `packages/storage` | SQLite/IndexedDB adapters, the key vault, file/transport adapters                                         | **Starts in F1**; does not exist in F0                                     |
-| `apps/mobile`      | Expo shell (Expo Router): renders UI, calls core, wires platform adapters                                 | Platform adapter only; no product behaviour                                |
-| `apps/web`         | Vite + React PWA shell                                                                                    | Platform adapter only; no product behaviour                                |
-| `tooling`          | Guards and generators (clean, dist/purity proof, capability matrix, process tree, Expo)                   | Node scripts with an explicit builtin allowlist                            |
+| Path               | Owns                                                                                                         | Runtime rule                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| `packages/core`    | Contracts, precedence, the Pi JSONL codec, security primitives, endpoint classification, capability table    | Pure, portable, I/O-free; no product runtime, no network, no platform APIs       |
+| `packages/storage` | Persistence ports and typed errors, database/object-store schema, the vault, repositories, platform adapters | Neutral root entry; `./web`, `./expo` and `./node` are isolated platform entries |
+| `apps/mobile`      | Expo shell (Expo Router): renders UI, calls core, wires platform adapters                                    | Platform adapter only; no product behaviour                                      |
+| `apps/web`         | Vite + React PWA shell                                                                                       | Platform adapter only; no product behaviour                                      |
+| `tooling`          | Guards and generators (clean, dist/purity proof, capability matrix, process tree, Expo)                      | Node scripts with an explicit builtin allowlist                                  |
 
 **`packages/core` purity and the no-product-runtime rule.** All product behaviour lives in core: the
 UI shells render and call it. Core compiles with `lib: ["ES2022"]` and `types: []`; it may not import
@@ -32,9 +32,13 @@ snippets, not by trusting the rule object. The `check:dist` proof confirms the b
 no test support and no forbidden import. Core does no I/O: callers pass text and data in and get
 typed results back.
 
-**`packages/storage` starts in F1.** F0 has no storage implementation. F1 adds the platform
-adapters (SQLite on mobile, IndexedDB on web, the key vault) behind interfaces defined by core. A
-platform adapter may use platform APIs; product decisions still belong to core.
+**`packages/storage` owns the persistence ports.** F0 had no storage implementation; F1 adds it
+with the platform adapters (SQLite on mobile, IndexedDB on web, the key vault) and the neutral
+interfaces they implement in `packages/storage/src/ports.ts`. The ports live in storage, not in
+core, because they name platform capabilities (`SQLiteDriver`, `SecureKeyStore`, `CryptoPort`,
+`KdfPort`); `packages/core` keeps the stored document shapes and all policy and never imports
+storage. A platform adapter may use platform APIs; product decisions still belong to core. See
+[ADR 0004](adr/0004-vault.md).
 
 ## 2. One schema authority and precedence
 
@@ -163,38 +167,97 @@ it cannot silently pass. The sentinel is excluded from the production build, mus
 `dist`, and importing it from product code is refused by ESLint. Tests also run offline: no provider
 calls, no registry calls, no telemetry.
 
-## 8. Storage: F1 SQLite and IndexedDB
+## 8. Storage: F1 SQLite, IndexedDB and the platform entry split
 
-F1 implements persistence behind core interfaces:
+`packages/storage` is the persistence package. Its root entry is neutral (ports, typed errors, the
+schema registry, the vault state machine and the repositories); `./web`, `./expo` and `./node`
+export only their own adapters, so the Web bundle never includes Expo, SecureStore or the noble
+adapter and the mobile bundle never includes IndexedDB or `node:sqlite`.
 
-- **Mobile:** `expo-sqlite` on the platform store.
-- **Tests and Node tooling:** Node 24's built-in `node:sqlite`, wrapped by a test adapter. It is the
-  Node-side test driver, not a product runtime dependency.
+- **Mobile:** `expo-sqlite` on the platform store, with `PRAGMA foreign_keys` asserted on open.
+- **Tests and Node tooling:** Node 24's built-in `node:sqlite` (`DatabaseSync`), wrapped by the
+  promise-based `SQLiteDriver`. It is the Node-side test driver, not a product runtime dependency.
 - **No `better-sqlite3`.** It is a native addon with an install script; the lifecycle allowlist is
   empty and no native build is granted.
-- **Web:** IndexedDB for the browser store.
+- **Web:** IndexedDB for the browser store, using the same logical revision steps through
+  `onupgradeneeded`.
 
-Core defines shapes and policy; the adapters own platform calls. Stored data is encrypted where
-DIRECTOR.md requires it: sensitive records at rest, with secrets never in plaintext.
+The tables and object stores hold only ciphertext, opaque ids and a revision: `meta.schema_revision`,
+encrypted `workspaces`, `sessions`, `vault` and (revision 2) `memory` records plus workspace indexes.
+There is **no plaintext title, archive flag or timestamp column**. A database with no revision row is
+_fresh_, not "version 0": it is initialized at the current revision (2) by running steps 1 then 2 in
+one transaction. An older database is migrated forward one step per exclusive transaction; a newer,
+downgraded or invalid revision is refused with `UnsupportedSchemaVersion` and never partially read.
+
+Session payloads are **Pi JSONL** documents (header plus entries) produced and consumed only through
+the F0 codec, and stored as separate encrypted records. The workspace document holds the session
+index (ids, titles, archive flags, timestamps), so listing decrypts only the small index and never a
+JSONL payload. Every record is AES-256-GCM ciphertext with the canonical AAD
+`domain=pi-mobile, kind, id, revision`; workspace documents are parsed with
+`parseWorkspaceDocument` before encryption and after decryption, and payloads only through the Pi
+codec, so the core contracts stay the single schema authority. Workspace isolation is part of the
+record identity: a session id is `<workspaceId>/<sessionId>` in the AAD.
+
+**Port ownership.** `packages/storage/src/ports.ts` declares the neutral interfaces
+(`SQLiteDriver`, `CryptoPort`, `KdfPort`, `SecureKeyStore`, `WorkspaceRepository`,
+`SessionRepository`, `SecretVault`, `Vault`). They live in storage because they name platform
+capabilities; core owns the stored document shapes and policy and never imports storage. This is an
+explicit F1 decision recorded in [ADR 0004](adr/0004-vault.md).
+
+Stored data is encrypted where DIRECTOR.md requires it: sensitive records at rest, with secrets
+never in plaintext.
+
+### Corpus, Playwright and browser provisioning
+
+- **Corpus:** `tooling/corpus/generate.mjs` deterministically generates 10 workspaces × 50
+  sessions (500) with fixed ids/timestamps and a generation-only nonce source, writing
+  `artifacts/corpus/**` (git-ignored) and a checked-in manifest of canonical logical hashes. The
+  manifest is never compared by raw SQLite file bytes, whose header embeds the library version.
+  `corpus:generate`, `corpus:check` and `corpus:measure` are the scripts; the page size is 50.
+- **Playwright:** `@playwright/test` is an exact-pinned dev dependency of `apps/web`. The config is
+  Chromium-only, one worker, no device projects and no visual snapshots, with `vite preview` on a
+  fixed strict port. Exactly two specs exist: an app-origin assertion and a two-session
+  create/reload/unlock persistence flow. `test:e2e` builds core, storage and the Web app first, so it
+  is self-contained on a clean tree.
+- **Browser provisioning:** the Chromium binary is not an npm dependency; it is installed from the
+  Playwright CDN with `corepack pnpm --filter @pi-mobile/web exec playwright install chromium` (add
+  `--with-deps` on a fresh Linux host). `onlyBuiltDependencies` stays empty and no `postinstall`
+  script is added. Hosted CI is authored but **not run** in this environment.
 
 ## 9. The key model
 
-F1 owns the vault. Two platforms, one policy:
+F1 owns the vault (`packages/storage/src/vault`). Two platforms share one envelope format, one state
+machine and one policy, but not one key source ([ADR 0004](adr/0004-vault.md)):
 
-- **Mobile:** the key lives in SecureStore, backed by the OS keystore (iOS Keychain / Android
-  Keystore).
-- **Web:** the key is passphrase-derived at **each launch unlock** and held in memory for the
-  session (AES-GCM via WebCrypto). A passphrase is never persisted, and no empty or default
-  passphrase is accepted.
-- **Confirmed creation.** Creating a vault requires confirming the passphrase (or the key
+- **Mobile: SecureStore-only.** The random 32-byte data key lives in `expo-secure-store`, backed by
+  the OS keystore (iOS Keychain / Android Keystore). The envelope stores only an opaque `keyHandle`
+  and a verifier. iOS reads/writes use `keychainAccessible: WHEN_UNLOCKED_THIS_DEVICE_ONLY`; Android
+  excludes the store from Auto Backup through the `expo-secure-store` plugin
+  (`configureAndroidBackup: true`). Hermes has no KDF, so a passphrase envelope is refused on native
+  with `VaultUnavailable('no-kdf')` instead of a weaker fallback.
+- **Web: passphrase-derived per launch.** The KEK is PBKDF2-HMAC-SHA-256 (600 000 iterations for
+  new envelopes, never below 100 000) over a random 16-byte salt and wraps the data key. The
+  passphrase is never persisted; the data key lives in page memory for the session. AES-256-GCM comes
+  from WebCrypto. The envelope lives in a dedicated IndexedDB database, separate from the product
+  store.
+- **Confirmed creation.** Creating a vault requires the exact passphrase confirmation (or the key
   material) before anything is written.
-- **Fail-closed wrong passphrase.** A wrong passphrase is refused and nothing is decrypted; there is
-  no retry-with-default, no partial decrypt and no plaintext fallback.
-- **Separately confirmed destructive reset.** Resetting the vault is a distinct, explicitly
-  confirmed operation, not a side effect of a failed unlock. It destroys the wrapped key and the
-  data it protects, and the confirmation says so.
-- **No plaintext fallback.** If the key cannot be obtained, the app refuses rather than storing
-  plaintext.
+- **Fail-closed wrong passphrase.** A wrong passphrase is `WrongPassphrase` and nothing is decrypted;
+  there is no retry-with-default, no partial decrypt and no plaintext fallback. A tampered record is
+  `RecordAuthenticationFailed`; a broken verifier is `VaultCorrupted`.
+- **Separately confirmed destructive reset.** `reset('reset-vault')` is a distinct, explicitly
+  confirmed operation, not a side effect of a failed unlock. It deletes the envelope and every
+  protected record in one transaction (and the SecureStore key on mobile), and the confirmation says
+  so.
+- **Lock destroys the live key.** `lock()` zero-fills and drops the data key; later operations fail
+  with `VaultLocked`.
+- **No plaintext fallback.** If the cipher, KDF or key cannot be obtained, the app refuses rather
+  than storing plaintext.
+
+The native cipher is `@noble/ciphers` 2.5.0 (exact pin, lockfile integrity recorded in ADR 0004)
+implementing `CryptoPort` only; WebCrypto implements both `CryptoPort` and `KdfPort`. `CryptoPort`
+never accepts a caller nonce, and `encodeAad({ domain: 'pi-mobile', kind, id, revision })` is the one
+canonical AAD encoder shared by every adapter.
 
 **Distinction from a session-only provider secret.** A provider secret can be entered for the
 session only: held in memory for the life of the process and never persisted. It is not a vault
@@ -229,17 +292,32 @@ migration does not change either document contract.
   `UnsupportedSchemaVersion` (`newer-version`); a missing version is `missing-version` and a
   negative/non-integer version is `invalid-version`. Newer, unknown data is refused, never guessed
   at or partially read. Migrations preserve rows; a failed migration leaves the original intact.
+- **The storage database revision is its own registry.** `packages/storage/src/schema.ts` owns
+  `CURRENT_SUPPORTED_REVISION` (2) and the ordered steps: revision 1 creates `meta`, `workspaces`,
+  `sessions` and `vault`; revision 2 adds the reserved `memory` record and the workspace indexes.
+  A fresh database runs every step in one transaction; an existing one runs each step in its own
+  exclusive transaction; a downgrade, a newer revision or a corrupt stored revision is refused
+  before any step runs. This revision is independent of the product `schemaVersion` and of the Pi
+  header version (§10).
 
 ## 12. Transport confinement boundary
 
-The future boundary is **`packages/storage/src/transport/**`**: any code that actually opens a
+The boundary is **`packages/storage/src/transport/**`**: any code that actually opens a
 socket, performs a request or streams a response may live only there.
 
-**There is no product exception today.** That path does not exist in F0, no transport code exists
-anywhere, and `packages/core` is network-free and enforced as such. The boundary is documented now
-so that a later milestone does not put transport in core or in a UI shell. Even when it lands,
-consent and endpoint policy stay in core: the transport layer executes a decision, it does not make
-one or widen one. Redirects, connected-peer verification and fail-closed behavior remain F2's.
+F2 opens that boundary with **one reviewed exception** in `eslint.config.mjs`. A later flat-config
+block matches only `packages/storage/src/transport/**/*.ts` and turns off only the guarded-network
+rules (`no-restricted-syntax` and `no-restricted-globals` for
+`fetch`/`XMLHttpRequest`/`WebSocket`/`EventSource`/`sendBeacon`); the test-support import ban still
+applies there, and every other product TypeScript path keeps the guarded rules. The rule message
+names this path as the only place transport may live. `tooling/check-purity.mjs` proves the
+effective config with disposable probes: bare `fetch`, `window.fetch` and `globalThis['fetch']` are
+refused in core, in an app and in a non-transport storage module, and the same access is allowed in
+a disposable `packages/storage/src/transport/probe.ts`. The path itself stays empty until the
+transport steps land, and `packages/core` remains network-free and enforced as such.
+
+Consent and endpoint policy stay in core: the transport layer executes a decision, it does not
+make one or widen one. Redirects, connected-peer verification and fail-closed behavior remain F2's.
 
 ## 13. The Web convenience-grade caveat
 

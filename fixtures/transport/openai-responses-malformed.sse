@@ -1,0 +1,9 @@
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"partial"}
+
+event: response.output_text.delta
+data: {not json
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"after"}
+

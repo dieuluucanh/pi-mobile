@@ -1,0 +1,6 @@
+data: {"choices":[{"delta":{"content":"before error"}}]}
+
+data: {"error":{"message":"fixture-provider-error-marker","type":"server_error"}}
+
+data: [DONE]
+

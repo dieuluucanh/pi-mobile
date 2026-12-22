@@ -16,3 +16,19 @@ declare class URL {
   readonly hostname: string;
   readonly port: string;
 }
+
+/**
+ * The transport receives an abort signal from its caller; it never constructs
+ * an `AbortController`. Only the members the port reads and subscribes to are
+ * declared, and only for the `'abort'` event.
+ */
+declare class AbortSignal {
+  readonly aborted: boolean;
+  readonly reason: unknown;
+  addEventListener(
+    type: 'abort',
+    listener: () => void,
+    options?: { readonly once?: boolean },
+  ): void;
+  removeEventListener(type: 'abort', listener: () => void): void;
+}

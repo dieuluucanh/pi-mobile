@@ -9,17 +9,36 @@ and call platform adapters.
 
 ## Status
 
-The repository is at **F0 (foundation) and is provisional**. F0 is not accepted: the human
-threat-disposition and license/CI gates (H2/H3) and the first product commit gate (H1) are still
-pending, and the worktree is uncommitted. Nothing here claims a deployment, hosted-CI run, device
-run, Hermes run or Pages publication.
+The repository is at **F0 (foundation), not yet accepted, plus F1 (workspaces, sessions and
+durable local storage) in progress in this worktree**, and it is **provisional**. No milestone is
+accepted: the human threat-disposition and license/CI gates (H2/H3), the device gates (H4/H5) and the
+first product commit gate (H1) are still pending, and the worktree is uncommitted. Nothing here
+claims a deployment, hosted-CI run, device run, Hermes run or Pages publication.
 
-Re-verified against the F0 close-out requirements: this worktree is uncommitted and worktree-only,
-and not-yet-landed guards (`check:repo`, `check:fixtures`, `check:guards`) are reported as pending,
-never as passing.
+The F0 guards (`check:repo`, `check:fixtures`, `check:guards`) are wired in `package.json` and run
+locally; that is a local result, never a hosted-CI result. F1's evidence is recorded row by row in
+the F1 packet, worktree-only.
 
 - Product authority: [`DIRECTOR.md`](DIRECTOR.md) (mission, scope, non-goals, criteria C1–C10).
 - F0 evidence and open gates: [`docs/acceptance/F0.md`](docs/acceptance/F0.md).
+- F1 evidence and open gates: [`docs/acceptance/F1.md`](docs/acceptance/F1.md).
+
+## F1 scope (in progress, not accepted)
+
+F1 adds the first real persistence on top of F0:
+
+- `packages/storage`: neutral persistence ports and typed errors, the database/object-store schema
+  and revisions, the vault envelope and state machine, SQLite/IndexedDB repositories, and the
+  platform adapters (Expo SQLite, Node `node:sqlite`, IndexedDB, WebCrypto, `@noble/ciphers`
+  AES-GCM, SecureStore). The root entry is neutral; `./web`, `./expo` and `./node` are isolated
+  platform entries. See [`packages/storage/README.md`](packages/storage/README.md).
+- Workspace and session CRUD with the session index inside the encrypted workspace document and Pi
+  JSONL payloads in separate encrypted records; the three built-in use cases; the Web and mobile
+  vault/workspace/session/chat flows.
+- Two Chromium Playwright specs, a deterministic 500-session corpus and its paging measurement.
+
+F1 non-goals: no providers or transport, no user memory writes, no attachments, no import/export,
+no sync, no hosted deployment and no persisted search index.
 
 ## F0 scope
 
@@ -52,15 +71,17 @@ F0 delivers the foundation that later milestones build on:
 
 Versions are exact; nothing floats on `latest`.
 
-| Layer           | Pin                                                                         |
-| --------------- | --------------------------------------------------------------------------- |
-| Runtime         | Node `>=24.0.0 <25.0.0` (`.nvmrc`: `24.22.2`)                               |
-| Package manager | `packageManager: pnpm@10.34.9`, resolved through Corepack                   |
-| Language        | TypeScript `6.0.3` (strict, ESM)                                            |
-| Core runtime    | zod `4.6.7`                                                                 |
-| Mobile          | Expo `54.0.38`, React Native `0.81.5`, React `19.1.0`, Expo Router `6.0.24` |
-| Web             | Vite `7.3.8`, React `19.1.0`                                                |
-| Verification    | Vitest `5.1.2`, ESLint `10.16.0`, Prettier `3.10.2`                         |
+| Layer           | Pin                                                                                                                               |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime         | Node `>=24.0.0 <25.0.0` (`.nvmrc`: `24.22.2`)                                                                                     |
+| Package manager | `packageManager: pnpm@10.34.9`, resolved through Corepack                                                                         |
+| Language        | TypeScript `6.0.3` (strict, ESM)                                                                                                  |
+| Core runtime    | zod `4.6.7`                                                                                                                       |
+| Mobile          | Expo `54.0.38`, React Native `0.81.5`, React `19.1.0`, Expo Router `6.0.24`                                                       |
+| Web             | Vite `7.3.8`, React `19.1.0`                                                                                                      |
+| Verification    | Vitest `5.1.2`, ESLint `10.16.0`, Prettier `3.10.2`                                                                               |
+| Storage         | `@noble/ciphers` `2.5.0`, `expo-sqlite` `16.0.10`, `expo-secure-store` `15.0.8`, `expo-crypto` `15.0.9`, `fake-indexeddb` `6.2.9` |
+| Web end-to-end  | `@playwright/test` `1.66.0` (the Chromium binary is installed separately)                                                         |
 
 `pnpm-lock.yaml` is generated by exactly that pnpm and is tracked in the index; it is part of the
 first product commit (H1). Installs use `--frozen-lockfile`; a lockfile change is a reviewed
@@ -117,6 +138,11 @@ corepack pnpm check:dist
 corepack pnpm check:purity
 corepack pnpm check:process-tree
 corepack pnpm check:expo
+corepack pnpm check:storage-fixtures
+corepack pnpm corpus:generate
+corepack pnpm corpus:check
+corepack pnpm corpus:measure
+corepack pnpm --filter @pi-mobile/web test:e2e
 corepack pnpm --filter @pi-mobile/mobile exec expo config --type public
 ```
 
@@ -132,6 +158,13 @@ Notes:
   have no `package.json` script yet and are not runnable until that work lands.
 - `check:expo` runs Expo config and export offline (`EXPO_OFFLINE=1`, `EXPO_NO_TELEMETRY=1`) and
   must exit well inside its export budget.
+- `test:e2e` needs the Chromium binary, which is not an npm dependency:
+  `corepack pnpm --filter @pi-mobile/web exec playwright install chromium`. That is an explicit
+  install from the Playwright CDN, not a lifecycle script; `onlyBuiltDependencies` stays empty.
+- `corpus:generate` writes the git-ignored `artifacts/corpus`; `corpus:check` regenerates in a temp
+  directory and compares the logical manifest; `corpus:measure` prints the recorded page-query
+  measurement. `check:storage-fixtures` proves the checked-in storage fixtures still match their
+  canonical manifest.
 - Hosted CI is **not run**. Never report a local command as a hosted-CI, device or Pages result.
 
 ## Reproducible evidence
@@ -164,11 +197,14 @@ human gate; until it is recorded, treat the repository as unlicensed and do not 
 | [`AGENTS.md`](AGENTS.md)                                                         | Product authority, repository boundaries and the rules for agent work        |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md)                                             | Branch/PR status, pins, frozen installs, fixtures, verification              |
 | [`docs/architecture.md`](docs/architecture.md)                                   | Package ownership, schema authority, codec, key model, migrations, transport |
+| [`docs/testing.md`](docs/testing.md)                                             | Test layers, Playwright and browser provisioning, CI status                  |
+| [`packages/storage/README.md`](packages/storage/README.md)                       | Storage package surface and the platform entry split                         |
 | [`docs/pi-compat.md`](docs/pi-compat.md)                                         | Pi release/format mapping, precedence, typed refusals, drift and upgrades    |
 | [`threat-model.md`](threat-model.md)                                             | Assets, trust boundaries and the T1–T19 / I1–I14 catalogue                   |
 | [`docs/adr/0001-tooling.md`](docs/adr/0001-tooling.md)                           | Node/Corepack/pnpm pinning, hoisted linker, lifecycle allowlist              |
 | [`docs/adr/0002-schema-versioning.md`](docs/adr/0002-schema-versioning.md)       | Schema authority, forward migration, newer-data refusal                      |
 | [`docs/adr/0003-secret-ref.md`](docs/adr/0003-secret-ref.md)                     | The opaque `sref_` reference and the declared credential slots               |
+| [`docs/adr/0004-vault.md`](docs/adr/0004-vault.md)                               | Vault envelope, platform key models, AAD and port ownership (Proposed)       |
 | [`docs/capability-matrix.md`](docs/capability-matrix.md)                         | Generated protocol versus model capability table                             |
 | [`docs/acceptance/F0.md`](docs/acceptance/F0.md)                                 | F0 evidence, deviations, gates and open items                                |
 | [`docs/acceptance/F0-step-1-evidence.md`](docs/acceptance/F0-step-1-evidence.md) | Append-only F0 step-1 history                                                |

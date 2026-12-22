@@ -3,8 +3,11 @@
 Read [`AGENTS.md`](AGENTS.md) first: it carries the repository boundaries, the product authority and
 the stop-don't-improvise rule. This file covers the mechanics of a change.
 
-Re-verified against the F0 close-out requirements: this worktree is uncommitted and worktree-only,
-and not-yet-landed guards are reported as pending, never as passing.
+Re-verified against the F0 close-out requirements and the F1 rows: this worktree is uncommitted and
+worktree-only. The F0 guards (`check:repo`, `check:fixtures`, `check:guards`) are wired in
+`package.json` now; until a hosted CI run exists, every guard result is a local result, reported
+with its real exit code and never as a hosted-CI or device pass. F1 evidence lives in
+[`docs/acceptance/F1.md`](docs/acceptance/F1.md).
 
 ## Branch and pull-request flow — pending (H3)
 
@@ -104,6 +107,13 @@ These are the non-negotiable compatibility rules (details in
   `UnsupportedSchemaVersion` error. Never "best effort" a future format.
 - **Typed refusals.** Invalid input fails with a typed, path-bearing error, not a generic throw or a
   silent coercion. Do not weaken a refusal to make a test pass.
+- **Storage and vault.** Persistence ports live in `packages/storage`, not core; core keeps the
+  document shapes and policy. Stored records are ciphertext with record AAD, never plaintext
+  metadata. Platform entry isolation is enforced: the neutral root entry may not import Node, Expo,
+  IndexedDB or `@noble/ciphers`, and `./web`, `./expo` and `./node` may not be pulled into each
+  other's bundles. The vault record is
+  [`docs/adr/0004-vault.md`](docs/adr/0004-vault.md) (status `Proposed` until a recorded human
+  approval; never infer acceptance).
 
 ## No real secrets or user data
 
@@ -132,14 +142,16 @@ corepack pnpm check:docs
 Add the guards that own the area you touched. The first three rows are the repository, fixture and
 guard-self-check entries that land later in F0; until those scripts exist, run the checks that do.
 
-| Change                           | Also run                                                       |
-| -------------------------------- | -------------------------------------------------------------- |
-| Repository layout, ignores, pins | `corepack pnpm check:repo`                                     |
-| Any fixture, or the scanner      | `corepack pnpm check:fixtures`                                 |
-| Guard scripts or their negatives | `corepack pnpm check:guards`                                   |
-| Build output or exports          | `corepack pnpm build`, then `corepack pnpm check:dist`         |
-| Core import/network rules        | `corepack pnpm check:purity`                                   |
-| Process handling, Expo tooling   | `corepack pnpm check:process-tree`, `corepack pnpm check:expo` |
+| Change                           | Also run                                                                     |
+| -------------------------------- | ---------------------------------------------------------------------------- |
+| Repository layout, ignores, pins | `corepack pnpm check:repo`                                                   |
+| Any fixture, or the scanner      | `corepack pnpm check:fixtures`                                               |
+| Guard scripts or their negatives | `corepack pnpm check:guards`                                                 |
+| Build output or exports          | `corepack pnpm build`, then `corepack pnpm check:dist`                       |
+| Core import/network rules        | `corepack pnpm check:purity`                                                 |
+| Storage, vault, corpus           | `corepack pnpm check:storage-fixtures`, `corepack pnpm corpus:check`         |
+| Web flows or e2e specs           | `corepack pnpm --filter @pi-mobile/web test:e2e` (needs the Chromium binary) |
+| Process handling, Expo tooling   | `corepack pnpm check:process-tree`, `corepack pnpm check:expo`               |
 
 Rules for verification evidence:
 

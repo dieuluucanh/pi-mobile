@@ -1,0 +1,9 @@
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"partial"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"must not appear"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_fixture","usage":{"input_tokens":1,"output_tokens":1}}}
+

@@ -6,9 +6,11 @@ const CORE_IMPORT_MESSAGE =
 const CORE_GLOBAL_MESSAGE =
   '@pi-mobile/core must stay runtime-portable: use no Node or browser globals (except the declared portable WHATWG subset).';
 const GUARDED_MESSAGE =
-  'Network access is confined: F0 ships no transport. Direct or qualified use of fetch/XMLHttpRequest/WebSocket/EventSource/sendBeacon is refused in product code.';
+  'Network access is confined to packages/storage/src/transport/**: direct or qualified use of fetch/XMLHttpRequest/WebSocket/EventSource/sendBeacon is refused everywhere else in product code.';
 const TEST_SUPPORT_MESSAGE =
   'Test support is never product code: product modules must not import test-support.';
+const STORAGE_NEUTRAL_MESSAGE =
+  '@pi-mobile/storage neutral modules must stay platform-free: import no Node, Expo, React Native, fake-indexeddb, @noble/ciphers or adapter modules.';
 
 /** Direct and qualified reads of the F0-guarded network entry points. */
 const GUARDED_NAMES = '^(fetch|sendBeacon|XMLHttpRequest|WebSocket|EventSource)$';
@@ -203,6 +205,78 @@ export default tseslint.config(
             {
               group: ['**/test-support/**', './test-support/*', '../test-support/*'],
               message: TEST_SUPPORT_MESSAGE,
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Reviewed transport-confinement exception: packages/storage/src/transport/**
+    // is the only product path allowed to open a connection. This block turns
+    // off ONLY the guarded-network rules; the test-support import ban from the
+    // product block above still applies. Every other product path keeps the
+    // guarded rules.
+    files: ['packages/storage/src/transport/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': 'off',
+      'no-restricted-globals': 'off',
+    },
+  },
+  {
+    // Neutral storage modules (root entry, ports, errors, schema, vault and
+    // store logic) must stay platform-free. Adapters and the platform entry
+    // modules are the only place a platform module may be imported, so the Web
+    // bundle can never pull Expo/SecureStore/noble and the mobile bundle can
+    // never pull IndexedDB/node:sqlite.
+    //
+    // Neutral transport modules join this list one file at a time as they land
+    // (transport/secrets.ts, policy.ts, peer.ts, pipeline.ts, types.ts,
+    // timer.ts, ...). Never add a transport glob or a fixed step range here:
+    // driver/adapter modules must stay outside this block.
+    files: [
+      'packages/storage/src/index.ts',
+      'packages/storage/src/ports.ts',
+      'packages/storage/src/errors.ts',
+      'packages/storage/src/schema.ts',
+      'packages/storage/src/vault/**/*.ts',
+      'packages/storage/src/store/**/*.ts',
+      'packages/storage/src/transport/secrets.ts',
+      'packages/storage/src/transport/policy.ts',
+      'packages/storage/src/transport/peer.ts',
+      'packages/storage/src/transport/pipeline.ts',
+      'packages/storage/src/transport/types.ts',
+      'packages/storage/src/transport/timer.ts',
+    ],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/test-support/**', './test-support/*', '../test-support/*'],
+              message: TEST_SUPPORT_MESSAGE,
+            },
+            {
+              group: ['node:*'],
+              message: STORAGE_NEUTRAL_MESSAGE,
+            },
+            {
+              group: ['expo', 'expo/*', 'expo-*', '@expo/*', 'react-native', 'react-native/*'],
+              message: STORAGE_NEUTRAL_MESSAGE,
+            },
+            {
+              group: ['fake-indexeddb', 'fake-indexeddb/*'],
+              message: STORAGE_NEUTRAL_MESSAGE,
+            },
+            {
+              group: ['@noble/ciphers', '@noble/ciphers/*'],
+              message: STORAGE_NEUTRAL_MESSAGE,
+            },
+            {
+              group: ['**/adapters/**', './adapters/*', '../adapters/*'],
+              message: STORAGE_NEUTRAL_MESSAGE,
             },
           ],
         },

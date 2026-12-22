@@ -103,6 +103,17 @@ describe('scanExportText', () => {
     expectFinding(scan('api_key=abcdefghijklmnop'), 'scan.key-value-credential');
   });
 
+  it('accepts a well-formed SecretRef value without exempting its surroundings', () => {
+    const ref = 'sref_headerSecretRef0000001';
+    expect(isCleanScanResult(scan(`{"authorization":"${ref}"}`))).toBe(true);
+
+    const lookalike = scan('{"authorization":"sref_short"}');
+    expectFinding(lookalike, 'scan.credential-json');
+
+    const mixed = scan(`{"api_key":"${ref}","password":"sk-abcdefghijklmnop1234"}`);
+    expectFinding(mixed, 'scan.credential-json');
+  });
+
   it.each([
     ['incomplete', 'ScanInputIncomplete'],
     ['unsupported', 'ScanInputUnsupported'],

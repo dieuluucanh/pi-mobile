@@ -1,0 +1,12 @@
+data: {"choices":[{"delta":{"reasoning":"pondering"}}]}
+
+data: {"choices":[{"delta":{"content":"Héllo "}}]}
+
+data: {"choices":[{"delta":{"content":"😀 → done"}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":5,"total_tokens":16,"prompt_tokens_details":{"cached_tokens":2}}}
+
+data: [DONE]
+

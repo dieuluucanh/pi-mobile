@@ -82,6 +82,42 @@ const cases = [
     expect: 'clean',
   },
   {
+    name: 'storage: neutral store module importing node:fs is refused',
+    filePath: 'packages/storage/src/store/negatives/node-fs.ts',
+    code: "import fs from 'node:fs';\nexport const value = fs;\n",
+    expect: 'error',
+  },
+  {
+    name: 'storage: non-transport bare fetch is refused',
+    filePath: 'packages/storage/src/store/negatives/bare-fetch.ts',
+    code: "export const value = fetch('/probe');\n",
+    expect: 'error',
+  },
+  {
+    name: 'storage: non-transport window.fetch is refused',
+    filePath: 'packages/storage/src/vault/negatives/window-fetch.ts',
+    code: "export const value = window.fetch('/probe');\n",
+    expect: 'error',
+  },
+  {
+    name: 'storage: non-transport globalThis["fetch"] is refused',
+    filePath: 'packages/storage/src/store/negatives/bracket-fetch.ts',
+    code: "export const value = globalThis['fetch']('/probe');\n",
+    expect: 'error',
+  },
+  {
+    name: 'storage: neutral vault module importing expo-sqlite is refused',
+    filePath: 'packages/storage/src/vault/negatives/expo-sqlite.ts',
+    code: "import * as SQLite from 'expo-sqlite';\nexport const value = SQLite;\n",
+    expect: 'error',
+  },
+  {
+    name: 'storage: adapter module importing node:fs is allowed',
+    filePath: 'packages/storage/src/adapters/crypto/negatives/node-fs.ts',
+    code: "import fs from 'node:fs';\nexport const value = fs;\n",
+    expect: 'clean',
+  },
+  {
     name: 'web: React import is allowed',
     filePath: 'apps/web/src/negatives/react.tsx',
     code: "import * as React from 'react';\nexport const value = React;\n",
@@ -91,6 +127,24 @@ const cases = [
     name: 'web: globalThis.fetch is refused',
     filePath: 'apps/web/src/negatives/fetch.tsx',
     code: "export const value = globalThis.fetch('/probe');\n",
+    expect: 'error',
+  },
+  {
+    name: 'web: window.fetch is refused',
+    filePath: 'apps/web/src/negatives/window-fetch.tsx',
+    code: "export const value = window.fetch('/probe');\n",
+    expect: 'error',
+  },
+  {
+    name: 'web: bare fetch is refused',
+    filePath: 'apps/web/src/negatives/bare-fetch.ts',
+    code: "export const value = fetch('/probe');\n",
+    expect: 'error',
+  },
+  {
+    name: 'mobile: window.fetch is refused',
+    filePath: 'apps/mobile/src/negatives/window-fetch.tsx',
+    code: "export const value = window.fetch('/probe');\n",
     expect: 'error',
   },
   {
@@ -104,6 +158,12 @@ const cases = [
     filePath: 'apps/mobile/src/negatives/beacon.tsx',
     code: "export const value = navigator.sendBeacon('/probe');\n",
     expect: 'error',
+  },
+  {
+    name: 'storage: transport fetch access is allowed',
+    filePath: 'packages/storage/src/transport/probe.ts',
+    code: "export const value = [fetch('/probe'), window.fetch('/probe'), globalThis['fetch']('/probe')];\n",
+    expect: 'clean',
   },
 ];
 
