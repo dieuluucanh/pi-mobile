@@ -45,8 +45,7 @@ export interface TimerPort<Handle = unknown> {
 
 /** One body read: either bytes, or the end of the stream. */
 export type ByteChunk =
-  | { readonly done: false; readonly value: Uint8Array }
-  | { readonly done: true };
+  { readonly done: false; readonly value: Uint8Array } | { readonly done: true };
 
 /** A readable response body. */
 export interface ByteStreamReader {

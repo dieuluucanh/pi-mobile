@@ -8,11 +8,7 @@
  * fails the catalog read (typed storage error) instead of falling back to any
  * plaintext.
  */
-import {
-  exportConfigCatalog,
-  type ConfigCatalog,
-  type ConfigExportResult,
-} from '@pi-mobile/core';
+import { exportConfigCatalog, type ConfigCatalog, type ConfigExportResult } from '@pi-mobile/core';
 
 import type { ProviderCatalogRepository } from '../ports.js';
 

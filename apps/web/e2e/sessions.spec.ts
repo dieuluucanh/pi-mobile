@@ -14,7 +14,15 @@
  */
 import type { Page } from '@playwright/test';
 
-import { expect, test, TEST_PASSPHRASE } from './fixtures';
+import {
+  SESSION_PROVIDER_SECRET,
+  TEST_PASSPHRASE,
+  createE2eModel,
+  createE2eProvider,
+  expect,
+  openE2eProviders,
+  test,
+} from './fixtures';
 
 const START = new Date('2026-12-13T12:00:00.000Z');
 const MINUTE = 60_000;
@@ -79,6 +87,17 @@ test('two sessions survive a reload and list newest first', async ({ page }) => 
   await page.clock.install({ time: START });
   await page.goto('/');
   await createVault(page);
+  // A send needs a provider and a model: the fake provider is the one designated
+  // peer, and its secret stays session-only (this test never re-sends after the
+  // reload).
+  await openE2eProviders(page);
+  await createE2eProvider(page, {
+    id: 'fake-openai',
+    name: 'Fake OpenAI',
+    secret: SESSION_PROVIDER_SECRET,
+  });
+  await createE2eModel(page, { id: 'fake-model', name: 'Fake model' });
+  await page.getByRole('main').getByRole('button', { name: 'Back to workspaces' }).click();
   await createWorkspace(page, 'E2E workspace');
   await openWorkspace(page, 'E2E workspace');
 
@@ -94,7 +113,9 @@ test('two sessions survive a reload and list newest first', async ({ page }) => 
   await page.locator('#chat-message').fill('A persisted message');
   await page.getByRole('button', { name: 'Send' }).click();
   await expect(page.getByText('A persisted message')).toBeVisible();
-  await expect(page.getByText('Message sent.')).toBeVisible();
+  // The fake provider's scripted reply arrived, so the turn completed. (The Web
+  // shell has no "Message sent." status; the assistant text is the real signal.)
+  await expect(page.getByText('Héllo ', { exact: false })).toBeVisible();
 
   await page.reload();
   await unlockVault(page);

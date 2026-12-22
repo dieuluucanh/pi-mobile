@@ -827,7 +827,13 @@ describe('schema migration on the SQLite harness', () => {
     insertSecret.run('sref_test', new Uint8Array([4]), new Uint8Array([5]), new Uint8Array([6]), 1);
     expect(harness.count('provider_secrets')).toBe(1);
     expect(() =>
-      insertSecret.run('sref_test', new Uint8Array([4]), new Uint8Array([5]), new Uint8Array([6]), 2),
+      insertSecret.run(
+        'sref_test',
+        new Uint8Array([4]),
+        new Uint8Array([5]),
+        new Uint8Array([6]),
+        2,
+      ),
     ).toThrow();
     harness.close();
   });

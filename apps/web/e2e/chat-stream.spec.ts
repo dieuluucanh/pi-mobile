@@ -31,10 +31,7 @@ test('a streamed reply appears and Stop aborts it', async ({ page }) => {
   });
   await createE2eModel(page, { id: 'fake-model', name: 'Fake model' });
 
-  await page
-    .getByRole('main')
-    .getByRole('button', { name: 'Back to workspaces' })
-    .click();
+  await page.getByRole('main').getByRole('button', { name: 'Back to workspaces' }).click();
   await createE2eWorkspace(page, 'Chat workspace');
   await openE2eWorkspace(page, 'Chat workspace');
 
@@ -56,5 +53,7 @@ test('a streamed reply appears and Stop aborts it', async ({ page }) => {
 
   // The turn is recorded as stopped and the saved reply is marked partial.
   await expect(page.getByText('Stopped.')).toBeVisible();
-  await expect(page.getByText('The reply was interrupted. Only part of it was saved.')).toBeVisible();
+  await expect(
+    page.getByText('The reply was interrupted. Only part of it was saved.'),
+  ).toBeVisible();
 });

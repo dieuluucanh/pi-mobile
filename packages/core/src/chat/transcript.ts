@@ -98,9 +98,7 @@ export function createTranscriptState(init: TranscriptInit = {}): TranscriptStat
 
 /** Send is enabled only with a target, a non-blank draft and no active turn. */
 export function canSend(state: TranscriptState): boolean {
-  return (
-    state.phase !== 'streaming' && state.targetReady && state.draft.trim().length > 0
-  );
+  return state.phase !== 'streaming' && state.targetReady && state.draft.trim().length > 0;
 }
 
 /** Stop is offered only while a turn is active. */
@@ -262,7 +260,8 @@ export function transcriptMessages(payload: SessionPayload): readonly Transcript
       id: entry.id,
       role,
       text: entry.text,
-      partial: role === 'assistant' && (entry.stopReason === 'aborted' || entry.stopReason === 'error'),
+      partial:
+        role === 'assistant' && (entry.stopReason === 'aborted' || entry.stopReason === 'error'),
     });
   }
   return messages;
@@ -300,11 +299,7 @@ export interface ChatTarget {
   readonly origin: string;
 }
 
-export type ChatTargetRefusal =
-  | 'no-provider'
-  | 'no-model'
-  | 'config-invalid'
-  | 'endpoint-denied';
+export type ChatTargetRefusal = 'no-provider' | 'no-model' | 'config-invalid' | 'endpoint-denied';
 
 export type ChatTargetResult =
   | { readonly ok: true; readonly target: ChatTarget }
@@ -337,8 +332,11 @@ export function resolveChatTarget(input: ResolveChatTargetInput): ChatTargetResu
     return { ok: false, reason: 'no-model' };
   }
 
-  const session: { schemaVersion: 1; provider?: string; model?: { provider: string; model: string } } =
-    { schemaVersion: 1 };
+  const session: {
+    schemaVersion: 1;
+    provider?: string;
+    model?: { provider: string; model: string };
+  } = { schemaVersion: 1 };
   if (workspace.provider === null || workspace.provider === undefined) {
     session.provider = selectedProviderId;
   }

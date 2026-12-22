@@ -465,6 +465,56 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+/* ---------------------------------------------------------------------- */
+/* Memory viewer                                                          */
+/* ---------------------------------------------------------------------- */
+
+.memory-toolbar .input {
+  flex: 1;
+  min-width: 200px;
+}
+
+.memory-list {
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+.memory-row {
+  align-items: flex-start;
+}
+
+.memory-title {
+  overflow-wrap: anywhere;
+}
+
+.memory-tags {
+  gap: var(--space-xs);
+}
+
+.memory-detail {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-sm);
+}
+
+.memory-body {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: var(--space-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.memory-unreadable {
+  border-style: dashed;
+  color: var(--color-text-muted);
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

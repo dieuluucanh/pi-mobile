@@ -76,7 +76,9 @@ export function groupModelsByProvider(catalog: ConfigCatalog): readonly Provider
       Object.freeze({
         providerId: model.provider,
         providerName: model.provider,
-        models: Object.freeze(catalog.models.filter((candidate) => candidate.provider === model.provider)),
+        models: Object.freeze(
+          catalog.models.filter((candidate) => candidate.provider === model.provider),
+        ),
       }),
     );
   }

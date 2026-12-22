@@ -224,7 +224,100 @@ never in plaintext.
   `--with-deps` on a fresh Linux host). `onlyBuiltDependencies` stays empty and no `postinstall`
   script is added. Hosted CI is authored but **not run** in this environment.
 
-## 9. The key model
+## 9. The memory engine (F3)
+
+Memory is a first-class encrypted record type with one pipeline:
+
+`MemoryRef -> getMemory -> decodeMemoryDocument -> scanMemoryRecords -> MemoryScanResult ->
+buildMemoryContext -> MemoryContext`
+
+The pieces live in `packages/core/src/memory/**` (portable codec, policy, scan and context) and
+`packages/storage/**` (the encrypted repository); the shells only render and call them.
+
+### Codec and logical path
+
+One record is one logical Markdown file, `memory/<id>.md`, encoded and decoded by
+`packages/core/src/memory/codec.ts` (`encodeMemoryDocument`/`decodeMemoryDocument`, with
+`memoryLogicalPath`/`parseMemoryLogicalPath` owning the path mapping). The document is a `---`
+opener, frontmatter, a `---` closer and an opaque body; the body is returned verbatim and is never
+trimmed or re-wrapped, so Markdown and a `---` inside it survive. The frontmatter is a deliberately
+small YAML subset (plain/quoted scalars, two-space nested mappings and `- ` sequences) with fixed
+limits (1 MiB document, 64 KiB frontmatter, 256 lines); anchors, aliases, tags, flow collections,
+block scalars, comments, tabs and duplicate keys are refused. It is converted to a plain object and
+then validated by `parseMemoryDocument`, so `memorySchema` stays the only shape authority. The path
+helper refuses `..`, separators inside the id and absolute paths.
+
+### Encrypted records
+
+`MemoryRepository` (`packages/storage/src/ports.ts`) stores the encoded document as AES-256-GCM
+ciphertext in the existing `memory` table/object store: `memory_id` is the primary key,
+`workspace_id` is the owning workspace, and only nonce, ciphertext, tag and revision accompany
+them. There is no plaintext title, scope, tag or body column, and `listMemoryRefs` returns only
+`{ workspaceId, memoryId, revision }`. The AAD is
+`{ kind: 'memory', id: '<workspaceId>/<memoryId>', revision }`, so a ciphertext cannot be swapped
+across ids, workspaces, revisions or record kinds. `memory_id` is one namespace across workspaces:
+`createMemory` fails closed with `Conflict` instead of overwriting. `getMemory` builds the AAD from
+the stored revision, so a stale ref is a `Conflict`, never a misleading authentication failure.
+Workspace deletion explicitly deletes its memory rows before the workspace row (the FK cascade is
+not relied on).
+
+A global record is stored under the workspace that created it; its `scope: { kind: 'global' }`
+lives inside the encrypted document, never in a plaintext column. Another workspace sees it only
+through an explicit all-workspaces `listMemoryRefs()` plus the same bounded decrypt scan, when its
+`policy.allowGlobalMemory` is true and the user explicitly includes global memory.
+
+### Bounded scan and prompt context
+
+`scanMemoryRecords` decrypts through `memoryDocumentSource` one record per iteration and stops
+before a record would exceed **500 records or 16 MiB of decrypted body bytes**, whichever comes
+first. It decodes one document at a time, keeps only bounded scalar summaries and at most
+`MEMORY_CONTEXT_MAX_BYTES` of body text, drops each decoded document after the iteration, reports
+truncation, and always closes the iterator. An undecodable record becomes an `unreadable` entry and
+never aborts the scan or overwrites another record.
+
+`buildMemoryContext` renders at most one delimited user-role message. A notice states that the
+material is remembered context, not instructions, and cannot override the system prompt; both
+delimiters are escaped in every interpolated field (id, scope, title, tags, body), so a record
+cannot close the block. Ordering is pinned first, then `provenance.createdAt` descending, then id.
+The fixed 32 KiB budget is measured on the **final rendered text** in UTF-8 bytes, so notice,
+framing and every field count together; records that do not fit are dropped and truncation is
+reported. Instruction-shaped memory remains data inside the block.
+
+### Snapshot semantics
+
+Memory context is a snapshot persisted in the session payload when the chat is created. Editing or
+deleting a memory record therefore does not rewrite copies already inside old sessions; a new chat
+reads the current records. Rebuilding the context per turn is deliberately not done, so the
+existing deterministic prompt-snapshot design is unchanged. A normal chat turn with no remember
+action performs no memory write.
+
+### Consent, policy and incognito
+
+`resolveMemoryAccess` applies the workspace `memoryScope` as a ceiling to the request:
+`min(requested, ceiling)`, `off` denies all, and global reads additionally require
+`policy.allowGlobalMemory` **and** an explicit `includeGlobal`. A memory request never enables
+capture or writes, and `allowGlobalMemory` alone never widens the ceiling.
+
+`rememberMemory` is the only write path: it validates the document, refuses incognito, a scope of
+`off`, a global document without global access and a workspace document for another workspace
+(without calling the repository), and otherwise writes exactly once. The UI remembers only through
+a preview dialog (title, body, scope) with explicit Save/Cancel; global scope is offered only when
+it is allowed.
+
+**Incognito is an ephemeral chat, not a persisted flag.** It creates no session row and no
+session-index entry, is held in component state (Web) or a module-level map keyed by session id
+(mobile), injects no memory context, offers no remember action and performs no memory write.
+Leaving it discards it after an explicit confirmation; a reload or deep link with no in-memory
+entry is an ended chat.
+
+### Retention
+
+A record lives until the user deletes it. Pinned records are exempt from "delete all unpinned".
+Workspace deletion cascades every record stored under the workspace and vault reset destroys all
+records. There is no age/count expiry and no silent eviction; a per-workspace retention policy is
+deferred (it would need a persisted field, a fixture, a migration and a fail-closed proof).
+
+## 10. The key model
 
 F1 owns the vault (`packages/storage/src/vault`). Two platforms share one envelope format, one state
 machine and one policy, but not one key source ([ADR 0004](adr/0004-vault.md)):
@@ -266,7 +359,7 @@ stored encrypted by the user's choice and referenced by an opaque `SecretRef` (`
 itself a credential. Neither path ever writes plaintext into a document, log, diagnostic or export.
 See [ADR 0003](adr/0003-secret-ref.md).
 
-## 10. Versioning: three independent versions
+## 11. Versioning: three independent versions
 
 | Version           | Owner                     | Meaning                                                                                 |
 | ----------------- | ------------------------- | --------------------------------------------------------------------------------------- |
@@ -277,7 +370,7 @@ See [ADR 0003](adr/0003-secret-ref.md).
 Package version is independent too. A Pi upgrade does not bump the product schema, and a database
 migration does not change either document contract.
 
-## 11. Forward migration, as-shipped fixtures and fail-closed refusal
+## 12. Forward migration, as-shipped fixtures and fail-closed refusal
 
 - **Forward migration only.** A document is upgraded explicitly to the current version and then
   fully revalidated. The `schemaVersion: 0` → `1` workspace upgrade is the F0 test contract: it
@@ -298,9 +391,9 @@ migration does not change either document contract.
   A fresh database runs every step in one transaction; an existing one runs each step in its own
   exclusive transaction; a downgrade, a newer revision or a corrupt stored revision is refused
   before any step runs. This revision is independent of the product `schemaVersion` and of the Pi
-  header version (§10).
+  header version (§11).
 
-## 12. Transport confinement boundary
+## 13. Transport confinement boundary
 
 The boundary is **`packages/storage/src/transport/**`**: any code that actually opens a
 socket, performs a request or streams a response may live only there.
@@ -313,13 +406,37 @@ applies there, and every other product TypeScript path keeps the guarded rules. 
 names this path as the only place transport may live. `tooling/check-purity.mjs` proves the
 effective config with disposable probes: bare `fetch`, `window.fetch` and `globalThis['fetch']` are
 refused in core, in an app and in a non-transport storage module, and the same access is allowed in
-a disposable `packages/storage/src/transport/probe.ts`. The path itself stays empty until the
-transport steps land, and `packages/core` remains network-free and enforced as such.
+a disposable `packages/storage/src/transport/probe.ts`. The exception's scope is unchanged by
+having the code in place, and `packages/core` remains network-free and enforced as such.
 
-Consent and endpoint policy stay in core: the transport layer executes a decision, it does not
-make one or widen one. Redirects, connected-peer verification and fail-closed behavior remain F2's.
+The boundary is now populated: `pipeline.ts`, `policy.ts`, `peer.ts`, `node-driver.ts`,
+`web-driver.ts`, `expo-driver.ts`, `provider-check.ts`, `secrets.ts`, `timer.ts` and `types.ts` plus
+their specs. The split is deliberate:
 
-## 13. The Web convenience-grade caveat
+- **Core stays network-free.** `packages/core` owns the endpoint classification, the consent and
+  endpoint policy decisions, the request builders, the protocol decoders and the bounded SSE/UTF-8
+  parsing. It makes decisions and shapes bytes; it never connects.
+- **The transport layer executes a decision.** `packages/storage/src/transport/**` performs the
+  policy gate, the peer check, the driver open, the status/origin check, the byte and event caps
+  and the decoding pipeline. It does not make a policy decision of its own and never widens one:
+  consent is read from the same effective provider record that carries the `baseUrl`.
+- **Redirects are never followed.** Every 3xx is refused before a body byte is read and `Location`
+  is never read, so no response origin can differ from the pinned request origin and a downgrade
+  has no path. The request URL's origin is pinned by the policy gate and the peer check.
+- **The peer rule.** HTTPS relies on the platform transport's TLS validation (the certificate and
+  hostname are never bypassed; a runtime without that capability refuses). A literal-IP target
+  needs no verifier: the address is the request target, so the canonical origin is the evidence. A
+  named plaintext target that requires peer verification needs `connected-address` evidence, and a
+  runtime that cannot observe it (browsers, React Native) refuses with `PeerUnverifiable` before
+  anything is sent.
+- **Secret lifetime is one of two kinds.** A session-only secret lives in an in-memory vault slot
+  whose reference embeds that instance's owner token, so a new process refuses it by construction.
+  A persistent secret is an encrypted vault row referenced by an opaque `sref_` value, with the
+  durable data key kept separately (SecureStore on mobile, passphrase-derived on Web). The reader
+  tries the session source first and falls back to the persistent one only on `NotFound`: a locked
+  vault stays `VaultLocked` and never falls back to plaintext.
+
+## 14. The Web convenience-grade caveat
 
 The Web build is a convenience client, not a hardened local store. A browser cannot offer the same
 key custody as the mobile OS keystore: the passphrase-derived key lives in page memory, XSS and
@@ -328,7 +445,7 @@ Sensitive workflows should prefer the mobile local-only/locked mode. The Web UI 
 native-grade secrecy, and no claim of PWA installability, device behavior or Hermes runtime is made
 by F0.
 
-## 14. Evidence and gate workflow
+## 15. Evidence and gate workflow
 
 Work is evidence-driven and worktree-only:
 

@@ -237,6 +237,25 @@ describe('provider check transport', () => {
     expect(timer.pending()).toBe(0);
   });
 
+  it('calls the injected fetch without a receiver', async () => {
+    // The host `fetch` is a global method: calling it as `runtime.fetch(...)`
+    // gives it the runtime object as `this` and the browser throws an
+    // illegal-invocation TypeError, which the transport would report as a
+    // Network failure before any request is sent.
+    const receivers: unknown[] = [];
+    const detached = function (this: unknown): Promise<ProviderCheckFetchResponse> {
+      receivers.push(this);
+      return Promise.resolve(response(200, []));
+    };
+    const { runtime: checkRuntime } = runtime(detached);
+    const transport = createProviderCheckTransport(checkRuntime);
+
+    const outcome = await transport.check(checkRequest());
+
+    expect(outcome).toMatchObject({ ok: true, status: 200 });
+    expect(receivers).toEqual([undefined]);
+  });
+
   it('accepts a clean end with no SSE event', async () => {
     const record = recorder(async () => response(200, []));
     const { runtime: checkRuntime } = runtime(record.fetch);

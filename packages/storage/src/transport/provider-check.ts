@@ -388,9 +388,13 @@ async function runCheck(
   }
   const origin = originOf(built.value.url);
   const deadline = startDeadline(runtime, input.request.signal, PROVIDER_TEST_DEADLINE_MS);
+  // Detach the injected fetch from the runtime object: the host `fetch` is a
+  // global method and throws an illegal-invocation TypeError when called with
+  // the runtime as its receiver.
+  const fetchImpl = runtime.fetch;
 
   try {
-    const response = await runtime.fetch(built.value.url, {
+    const response = await fetchImpl(built.value.url, {
       method: 'POST',
       headers: built.value.headers,
       body: built.value.body,
@@ -528,9 +532,11 @@ async function runMetadata(
   });
   const origin = classified.origin ?? originOf(built.url);
   const deadline = startDeadline(runtime, input.signal, PROVIDER_PROBE_DEADLINE_MS);
+  // See runCheck: the injected fetch is called without a receiver.
+  const fetchImpl = runtime.fetch;
 
   try {
-    const response = await runtime.fetch(built.url, {
+    const response = await fetchImpl(built.url, {
       method: 'GET',
       headers: built.headers,
       signal: deadline.signal,

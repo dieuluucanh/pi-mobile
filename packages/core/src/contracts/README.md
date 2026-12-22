@@ -165,6 +165,10 @@ claim that v0 shipped. Other document families have no v0 contract and return
 
 ## Memory record mapping (F3 owns the codec)
 
+The codec is `packages/core/src/memory/codec.ts`: `encodeMemoryDocument` and
+`decodeMemoryDocument` encode and decode one record, and `memoryLogicalPath` /
+`parseMemoryLogicalPath` own the logical path mapping (`memory/<id>.md`).
+
 - Logical path: `memory/<id>.md`, encrypted at rest by F1.
 - Record key: `id` (`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`). It is one file stem
   and one Markdown record key; slashes, backslashes and dots are refused, so

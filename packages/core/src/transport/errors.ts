@@ -32,22 +32,24 @@ export type TransportErrorCode = (typeof TRANSPORT_ERROR_CODES)[number];
  * Fixed messages. They name a category only: no URL, host, path, header,
  * status text, body, provider message or credential is ever interpolated.
  */
-export const TRANSPORT_ERROR_MESSAGES: Readonly<Record<TransportErrorCode, string>> = Object.freeze({
-  EndpointDenied: 'The endpoint is not allowed.',
-  PeerUnverifiable: 'The peer could not be verified on this platform.',
-  RedirectRefused: 'The provider redirected the request; redirects are refused.',
-  MixedContent: 'A secure page cannot send a request to a plaintext endpoint.',
-  PlatformBlocked: 'The platform blocked the connection.',
-  Timeout: 'The request timed out.',
-  Aborted: 'The request was aborted.',
-  HttpStatus: 'The provider returned an HTTP error status.',
-  MalformedStream: 'The response stream was malformed.',
-  ResponseTooLarge: 'The response exceeded the allowed size.',
-  Network: 'The network request failed.',
-  MissingSecret: 'The provider secret is missing.',
-  UnsupportedProtocol: 'The provider protocol is not supported.',
-  StreamingUnsupported: 'Streaming is not supported on this platform.',
-});
+export const TRANSPORT_ERROR_MESSAGES: Readonly<Record<TransportErrorCode, string>> = Object.freeze(
+  {
+    EndpointDenied: 'The endpoint is not allowed.',
+    PeerUnverifiable: 'The peer could not be verified on this platform.',
+    RedirectRefused: 'The provider redirected the request; redirects are refused.',
+    MixedContent: 'A secure page cannot send a request to a plaintext endpoint.',
+    PlatformBlocked: 'The platform blocked the connection.',
+    Timeout: 'The request timed out.',
+    Aborted: 'The request was aborted.',
+    HttpStatus: 'The provider returned an HTTP error status.',
+    MalformedStream: 'The response stream was malformed.',
+    ResponseTooLarge: 'The response exceeded the allowed size.',
+    Network: 'The network request failed.',
+    MissingSecret: 'The provider secret is missing.',
+    UnsupportedProtocol: 'The provider protocol is not supported.',
+    StreamingUnsupported: 'Streaming is not supported on this platform.',
+  },
+);
 
 /** A failure other than an HTTP status. */
 export interface TransportFailure {
@@ -74,12 +76,11 @@ function isHttpStatus(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599;
 }
 
-export function createTransportError(code: Exclude<TransportErrorCode, 'HttpStatus'>): TransportFailure;
-export function createTransportError(code: 'HttpStatus', status: number): TransportHttpStatusError;
 export function createTransportError(
-  code: TransportErrorCode,
-  status?: number,
-): TransportError {
+  code: Exclude<TransportErrorCode, 'HttpStatus'>,
+): TransportFailure;
+export function createTransportError(code: 'HttpStatus', status: number): TransportHttpStatusError;
+export function createTransportError(code: TransportErrorCode, status?: number): TransportError {
   if (code === 'HttpStatus') {
     if (!isHttpStatus(status)) {
       throw new RangeError('HttpStatus requires an integer status between 100 and 599.');

@@ -126,7 +126,9 @@ export const CHAT_TRANSPORT_LIMITS: ChatTransportLimits = Object.freeze({
 function planFor(
   request: TransportRequest,
   credentials: ProviderCredentials,
-): { readonly ok: true; readonly plan: ChatStreamPlan } | { readonly ok: false; readonly error: TransportError } {
+):
+  | { readonly ok: true; readonly plan: ChatStreamPlan }
+  | { readonly ok: false; readonly error: TransportError } {
   switch (request.provider.api) {
     case 'openai-completions': {
       const built = buildOpenAiCompletionsRequest(request, credentials);
@@ -184,8 +186,16 @@ function planFor(
 export async function prepareChatStream(
   input: PrepareChatStreamInput,
 ): Promise<PrepareChatStreamResult> {
-  const { provider, model, messages, systemPrompt, thinking, maxOutputTokens, signal, correlationId } =
-    input;
+  const {
+    provider,
+    model,
+    messages,
+    systemPrompt,
+    thinking,
+    maxOutputTokens,
+    signal,
+    correlationId,
+  } = input;
 
   const classification = classifyEndpoint(provider.baseUrl, {
     allowLanHttp: provider.allowLanHttp === true,

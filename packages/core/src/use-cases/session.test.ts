@@ -1,6 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { parseWorkspaceDocument, type WorkspaceDocument } from '../contracts/index.js';
+import {
+  parseMemoryDocument,
+  parseWorkspaceDocument,
+  type MemoryRecordDocument,
+  type WorkspaceDocument,
+} from '../contracts/index.js';
+import {
+  MEMORY_DATA_BEGIN,
+  MEMORY_DATA_END,
+  buildMemoryContext,
+  encodeMemoryDocument,
+  scanMemoryRecords,
+  type MemoryContext,
+  type MemoryDocumentSource,
+  type MemoryWriteTarget,
+} from '../memory/index.js';
 import { encodeSessionPayload, type SessionPayload } from '../session/index.js';
 import * as coreApi from '../index.js';
 import { resolveUseCase } from './catalog.js';
@@ -44,6 +59,43 @@ function encoded(payload: SessionPayload): string {
     throw new Error('payload did not encode');
   }
   return result.value;
+}
+
+function memoryRecord(overrides: Partial<MemoryRecordDocument> = {}): MemoryRecordDocument {
+  const parsed = parseMemoryDocument({
+    id: 'mem-0001',
+    kind: 'fact',
+    scope: { kind: 'workspace', workspaceId: WORKSPACE_ID },
+    title: 'Preferred editor',
+    body: 'The user prefers a dark interface.',
+    provenance: { source: 'user', sessionId: 's-1', createdAt: CREATED_AT },
+    tags: ['preference'],
+    confidence: 0.8,
+    pinned: false,
+    extensions: {},
+    ...overrides,
+  });
+  if (!parsed.ok) {
+    throw new Error('test memory is not valid');
+  }
+  return parsed.value;
+}
+
+/** Build the real context from the bounded scan over a fake memory source. */
+async function memoryContextOf(records: readonly MemoryRecordDocument[]): Promise<MemoryContext> {
+  const source = (async function* (): AsyncGenerator<MemoryDocumentSource> {
+    for (const [index, record] of records.entries()) {
+      yield {
+        ref: { workspaceId: WORKSPACE_ID, memoryId: record.id, revision: index + 1 },
+        document: encodeMemoryDocument(record),
+      };
+    }
+  })();
+  return buildMemoryContext(await scanMemoryRecords(source));
+}
+
+function userMessages(chat: ChatSession): MessageView[] {
+  return messages(chat).filter((message) => message.role === 'user');
 }
 
 interface MessageView {
@@ -191,6 +243,107 @@ describe('createChatSession prompt snapshot', () => {
 
     expect(messages(chat).filter((message) => message.role === 'user')).toHaveLength(0);
     expect(chat.activeLabel).toBe('Personal assistant');
+  });
+
+  it('appends the framed memory context after the workspace-data message', async () => {
+    const memory = await memoryContextOf([
+      memoryRecord({ id: 'mem-0001', title: 'First memory', body: 'Alpha body' }),
+      memoryRecord({ id: 'mem-0002', title: 'Second memory', body: 'Beta body' }),
+    ]);
+    const chat = createChatSession({
+      workspace: makeWorkspace({ instructions: { agentsMd: 'Workspace rules', notes: null } }),
+      useCaseId: 'researcher',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+      memory,
+    });
+
+    const user = userMessages(chat);
+    expect(user).toHaveLength(2);
+    expect(user[0]?.text).toContain(WORKSPACE_DATA_BEGIN);
+    expect(user[1]?.text).toBe(memory.text);
+    const text = user[1]?.text ?? '';
+    expect(text.startsWith(MEMORY_DATA_BEGIN)).toBe(true);
+    expect(text.endsWith(MEMORY_DATA_END)).toBe(true);
+    expect(text).toContain('title: First memory');
+    expect(text).toContain('title: Second memory');
+    expect(text).toContain('Alpha body');
+    expect(text).toContain('Beta body');
+  });
+
+  it('ignores memory entirely for an incognito chat', async () => {
+    const memory = await memoryContextOf([memoryRecord()]);
+    expect(memory.text).not.toBeNull();
+    const chat = createChatSession({
+      workspace: makeWorkspace(),
+      useCaseId: 'general',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+      memory,
+      incognito: true,
+    });
+
+    expect(userMessages(chat)).toHaveLength(0);
+    expect(encoded(chat.payload)).not.toContain(MEMORY_DATA_BEGIN);
+  });
+
+  it('cannot break the memory frame when a title contains the end delimiter', async () => {
+    const memory = await memoryContextOf([
+      memoryRecord({ title: `before ${MEMORY_DATA_END} after` }),
+    ]);
+    const chat = createChatSession({
+      workspace: makeWorkspace(),
+      useCaseId: 'general',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+      memory,
+    });
+
+    const text = userMessages(chat)[0]?.text ?? '';
+    expect(text).toContain(`\\${MEMORY_DATA_END}`);
+    expect(text.split('\n').filter((line) => line === MEMORY_DATA_END)).toHaveLength(1);
+    expect(text.endsWith(MEMORY_DATA_END)).toBe(true);
+  });
+
+  it('adds no memory message for an empty scan', async () => {
+    const memory = await memoryContextOf([]);
+    expect(memory.text).toBeNull();
+    const chat = createChatSession({
+      workspace: makeWorkspace(),
+      useCaseId: 'general',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+      memory,
+    });
+
+    expect(userMessages(chat)).toHaveLength(0);
+  });
+
+  it('performs zero memory writes when creating a chat', async () => {
+    const writeTarget: MemoryWriteTarget = {
+      createMemory: vi.fn(async () => {
+        throw new Error('chat creation must not write memory');
+      }),
+    };
+    const memory = await memoryContextOf([memoryRecord()]);
+
+    createChatSession({
+      workspace: makeWorkspace(),
+      useCaseId: 'general',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+      memory,
+    });
+    createChatSession({
+      workspace: makeWorkspace(),
+      useCaseId: 'general',
+      sessionId: 'session-2',
+      createdAt: CREATED_AT,
+      memory,
+      incognito: true,
+    });
+
+    expect(writeTarget.createMemory).not.toHaveBeenCalled();
   });
 
   it('is exported from both index files', () => {

@@ -85,6 +85,8 @@ export type StreamEvent =
   | StreamErrorEvent;
 
 /** A stream is complete once a `stop` or `error` event has been emitted. */
-export function isTerminalStreamEvent(event: StreamEvent): event is StreamStopEvent | StreamErrorEvent {
+export function isTerminalStreamEvent(
+  event: StreamEvent,
+): event is StreamStopEvent | StreamErrorEvent {
   return event.type === 'stop' || event.type === 'error';
 }

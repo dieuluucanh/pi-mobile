@@ -15,3 +15,4 @@ export * from './transport/index.js';
 export * from './transport/turn.js';
 export * from './providers/index.js';
 export * from './config/index.js';
+export * from './memory/index.js';

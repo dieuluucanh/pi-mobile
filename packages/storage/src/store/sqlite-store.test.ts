@@ -125,13 +125,17 @@ class RecordingDriver implements SQLiteDriver {
   async transaction<Result>(
     fn: (transaction: SQLiteTransaction) => Promise<Result>,
   ): Promise<Result> {
+    // Markers make transaction boundaries visible to tests that assert ordering.
+    this.calls.push({ sql: 'BEGIN', params: [] });
     this.db.exec('BEGIN IMMEDIATE;');
     try {
       const result = await fn(this);
       this.db.exec('COMMIT;');
+      this.calls.push({ sql: 'COMMIT', params: [] });
       return result;
     } catch (error) {
       this.db.exec('ROLLBACK;');
+      this.calls.push({ sql: 'ROLLBACK', params: [] });
       throw error;
     }
   }
@@ -290,7 +294,7 @@ async function indexEntry(
 
 async function rowCount(
   driver: RecordingDriver,
-  table: 'workspaces' | 'sessions',
+  table: 'workspaces' | 'sessions' | 'memory',
 ): Promise<number> {
   const rows = await driver.all<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table}`);
   return rows[0]?.count ?? 0;
@@ -893,6 +897,104 @@ describe('SqliteStore cascade and encryption boundary', () => {
     for (const blob of blobs) {
       expect((blob as Uint8Array).length).toBeGreaterThan(0);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Memory repository: SQLite-specific statements only
+// ---------------------------------------------------------------------------
+
+const MEMORY_ONE = 'memory-one';
+const MEMORY_DOCUMENT = 'opaque encoded memory document';
+
+describe('SqliteStore memory (SQLite-specific)', () => {
+  it('inserts a memory row with a plain INSERT and no overwrite clause', async () => {
+    const { driver, store } = await createHarness();
+    await store.create(workspaceDocument(WORKSPACE_A));
+    driver.calls.length = 0;
+
+    await store.createMemory({
+      workspaceId: WORKSPACE_A,
+      memoryId: MEMORY_ONE,
+      document: MEMORY_DOCUMENT,
+    });
+
+    const inserts = driver.calls.filter((call) => /^\s*INSERT INTO memory/i.test(call.sql));
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]!.sql).not.toMatch(/REPLACE|ON CONFLICT|UPSERT/i);
+    const params = inserts[0]!.params;
+    expect(params[0]).toBe(MEMORY_ONE);
+    expect(params[1]).toBe(WORKSPACE_A);
+    expect(params[5]).toBe(1);
+    expect(params.filter((param) => param instanceof Uint8Array)).toHaveLength(3);
+  });
+
+  it('reads one memory row by workspace and memory id', async () => {
+    const { driver, store } = await createHarness();
+    await store.create(workspaceDocument(WORKSPACE_A));
+    await store.createMemory({
+      workspaceId: WORKSPACE_A,
+      memoryId: MEMORY_ONE,
+      document: MEMORY_DOCUMENT,
+    });
+    driver.calls.length = 0;
+
+    const stored = await store.getMemory({
+      workspaceId: WORKSPACE_A,
+      memoryId: MEMORY_ONE,
+      revision: 1,
+    });
+    expect(stored.document).toBe(MEMORY_DOCUMENT);
+
+    const selects = driver.calls.filter((call) =>
+      /FROM memory WHERE workspace_id = \? AND memory_id = \?/i.test(call.sql),
+    );
+    expect(selects).toHaveLength(1);
+    expect(selects[0]!.params).toEqual([WORKSPACE_A, MEMORY_ONE]);
+  });
+
+  it('reports a missing workspace as NotFound instead of a raw foreign-key error', async () => {
+    const { driver, store } = await createHarness();
+
+    const error = await store
+      .createMemory({
+        workspaceId: WORKSPACE_C,
+        memoryId: MEMORY_ONE,
+        document: MEMORY_DOCUMENT,
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(NotFound);
+    expect((error as NotFound).resource).toBe('workspace');
+    expect(await rowCount(driver, 'memory')).toBe(0);
+    expect(driver.calls.filter((call) => /^\s*INSERT INTO memory/i.test(call.sql))).toEqual([]);
+  });
+
+  it('deletes memory rows before the workspace row in the same transaction', async () => {
+    const { driver, store } = await createHarness();
+    await store.create(workspaceDocument(WORKSPACE_A));
+    await store.createMemory({
+      workspaceId: WORKSPACE_A,
+      memoryId: MEMORY_ONE,
+      document: MEMORY_DOCUMENT,
+    });
+    const revision = (await store.get(WORKSPACE_A)).revision;
+    driver.calls.length = 0;
+
+    await store.delete(WORKSPACE_A, revision);
+
+    const sqls = driver.calls.map((call) => call.sql);
+    const begin = sqls.indexOf('BEGIN');
+    const memoryDelete = sqls.findIndex((sql) =>
+      /^DELETE FROM memory WHERE workspace_id = \?$/.test(sql),
+    );
+    const workspaceDelete = sqls.findIndex((sql) => /^DELETE FROM workspaces/i.test(sql));
+    const commit = sqls.indexOf('COMMIT');
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(memoryDelete).toBeGreaterThan(begin);
+    expect(workspaceDelete).toBeGreaterThan(memoryDelete);
+    expect(commit).toBeGreaterThan(workspaceDelete);
+    expect(await rowCount(driver, 'memory')).toBe(0);
   });
 });
 

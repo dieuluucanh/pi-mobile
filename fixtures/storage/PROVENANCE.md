@@ -62,7 +62,7 @@ repository. There is no third-party content, so no third-party license applies.
 | `v1-store.sqlite.b64`    | `sqlite-base64`  | Encrypted revision-1 store                   |
 | `v2-store.sqlite.b64`    | `sqlite-base64`  | The same store migrated to revision 2        |
 | `v2-store.idb.json`      | `indexeddb-json` | Canonical IndexedDB dump after migration     |
-| `v3-store.sqlite.b64`    | `sqlite-base64`  | Revision 3 after real migration and records |
+| `v3-store.sqlite.b64`    | `sqlite-base64`  | Revision 3 after real migration and records  |
 | `v3-store.idb.json`      | `indexeddb-json` | Canonical IndexedDB dump at revision 3       |
 
 ## Logical hashes

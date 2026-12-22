@@ -1,6 +1,6 @@
 # ADR 0004: Encrypted vault, platform key models and port ownership
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-13
 - **Owners:** F1 storage (`packages/storage`), F1 Web and mobile compositions
   (`apps/web/src/lib/storage.ts`, `apps/mobile/lib/storage.ts`)
@@ -129,15 +129,17 @@ later milestones do not re-litigate them in code.
 
 ## Approval
 
-This ADR is **submitted for review**, and its status stays `Proposed` until that review approves it.
+This ADR was approved by the **repository owner (human operator)** on **2026-12-22** on the basis
+of the H2 review of its decision set; the disposition is recorded in `docs/acceptance/R1.md`.
 
 - **Named human review:** the repository owner / human operator responsible for the F1 acceptance
   packet and the H2 security dispositions. The Director is the product authority; the repository
-  owner is the human who reviews and records the disposition.
-- **Approval source:** none recorded as of 2026-12-13. No approval is inferred from a passing test,
-  a green check, a Builder report or the plan's own reviewer verdict. When a human disposition
-  exists it is recorded here (and in the F1 acceptance packet) with who approved, when and on what
-  basis; until then the status remains `Proposed`.
+  owner is the human who reviews and records the disposition. T17 was rejected at H2, so the
+  `H2-pending` wording in the Alternatives list is superseded (the alternative itself is not
+  reopened).
+- **Approval source:** repository owner (human operator), 2026-12-22, basis: H2 review of the
+  decision set; recorded in `docs/acceptance/R1.md`. No approval is inferred from a passing test, a
+  green check, a Builder report or the plan's own reviewer verdict.
 
 ## Alternatives not taken
 

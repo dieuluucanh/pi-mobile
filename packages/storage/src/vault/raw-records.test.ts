@@ -23,7 +23,12 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { AAD_DOMAIN, encodeAad } from '../adapters/crypto/aad.js';
 import type { RandomSource } from '../adapters/crypto/shared.js';
 import { createWebCryptoCryptoPort, createWebCryptoKdfPort } from '../adapters/crypto/webcrypto.js';
-import { VaultLocked, VaultUnavailable, WrongPassphrase } from '../errors.js';
+import {
+  VaultLocked,
+  VaultUnavailable,
+  WrongPassphrase,
+  RecordAuthenticationFailed,
+} from '../errors.js';
 import { createNodeSqliteDriver } from '../node.js';
 import type { SQLiteDriver, Vault, WorkspaceRepository, SessionRepository } from '../ports.js';
 import { openSchema, type SchemaStore } from '../schema.js';
@@ -36,8 +41,10 @@ import { createVault, encodeUtf8, type VaultPersistence } from './index.js';
 // ---------------------------------------------------------------------------
 
 const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
+const WORKSPACE_OTHER_ID = '22222222-2222-4222-8222-222222222222';
 const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const MEMORY_ID = 'memory-fixture-1';
+const MEMORY_OTHER_ID = 'memory-fixture-2';
 const NOW = '2026-01-01T00:00:00.000Z';
 const PASSPHRASE = 'correct horse battery staple';
 const WRONG_PASSPHRASE = 'a completely different passphrase';
@@ -53,6 +60,7 @@ const MARKERS = {
   systemPrompt: 'SYSTEM-PROMPT-MARKER-a153',
   sessionMessage: 'SESSION-MESSAGE-MARKER-b264',
   memoryBody: 'MEMORY-BODY-MARKER-c375',
+  memoryOtherBody: 'MEMORY-OTHER-BODY-MARKER-d486',
 } as const;
 
 const ALL_MARKERS = Object.values(MARKERS);
@@ -99,7 +107,9 @@ interface SealedRecord {
 }
 
 interface MemoryRecord extends SealedRecord {
-  readonly aad: Uint8Array;
+  readonly workspaceId: string;
+  readonly memoryId: string;
+  readonly revision: number;
 }
 
 interface RawTarget {
@@ -122,10 +132,10 @@ interface Harness {
   close(): Promise<void>;
 }
 
-function workspaceDocument(): WorkspaceDocument {
+function workspaceDocument(id: string = WORKSPACE_ID): WorkspaceDocument {
   const result = parseWorkspaceDocument({
     schemaVersion: 1,
-    workspace_id: WORKSPACE_ID,
+    workspace_id: id,
     name: MARKERS.workspaceName,
     instructions: { agentsMd: MARKERS.agentsMd, notes: MARKERS.notes },
     systemPrompt: MARKERS.systemPrompt,
@@ -154,8 +164,8 @@ function recordAad(kind: string, id: string, revision: number): Uint8Array {
   return encodeAad({ domain: AAD_DOMAIN, kind, id, revision });
 }
 
-function memoryAad(memoryId: string): Uint8Array {
-  return recordAad('memory', memoryId, 1);
+function memoryAad(workspaceId: string, memoryId: string, revision: number): Uint8Array {
+  return recordAad('memory', `${workspaceId}/${memoryId}`, revision);
 }
 
 // ---------------------------------------------------------------------------
@@ -263,14 +273,23 @@ class SqliteRawTarget implements RawTarget {
   }
 
   async readMemory(memoryId: string): Promise<MemoryRecord> {
-    const row = await this.driver.get<SealedRecord>(
-      'SELECT nonce, ciphertext, tag FROM memory WHERE memory_id = ?',
+    const row = await this.driver.get<
+      SealedRecord & { workspace_id: string; memory_id: string; revision: number }
+    >(
+      'SELECT workspace_id, memory_id, nonce, ciphertext, tag, revision FROM memory WHERE memory_id = ?',
       [memoryId],
     );
     if (row === undefined) {
       throw new Error('memory record missing');
     }
-    return { ...row, aad: memoryAad(memoryId) };
+    return {
+      workspaceId: row.workspace_id,
+      memoryId: row.memory_id,
+      revision: row.revision,
+      nonce: row.nonce,
+      ciphertext: row.ciphertext,
+      tag: row.tag,
+    };
   }
 
   async rawText(): Promise<string> {
@@ -362,13 +381,22 @@ class IndexedDbRawTarget implements RawTarget {
         database
           .transaction('memory', 'readonly')
           .objectStore('memory')
-          .get(memoryId) as IDBRequest<SealedRecord | undefined>,
+          .get(memoryId) as IDBRequest<
+          (SealedRecord & { workspace_id: string; memory_id: string; revision: number }) | undefined
+        >,
       ),
     );
     if (row === undefined) {
       throw new Error('memory record missing');
     }
-    return { nonce: row.nonce, ciphertext: row.ciphertext, tag: row.tag, aad: memoryAad(memoryId) };
+    return {
+      workspaceId: row.workspace_id,
+      memoryId: row.memory_id,
+      revision: row.revision,
+      nonce: row.nonce,
+      ciphertext: row.ciphertext,
+      tag: row.tag,
+    };
   }
 
   async rawText(): Promise<string> {
@@ -513,7 +541,7 @@ async function runRawRecordEvidence(kind: 'sqlite' | 'indexeddb'): Promise<void>
     // helper writes it directly, exactly like a future memory repository would.
     const sealedMemory = await vault.encrypt({
       plaintext: encodeUtf8(MARKERS.memoryBody),
-      aad: memoryAad(MEMORY_ID),
+      aad: memoryAad(WORKSPACE_ID, MEMORY_ID, 1),
     });
     await harness.target.writeMemory({
       memoryId: MEMORY_ID,
@@ -536,7 +564,7 @@ async function runRawRecordEvidence(kind: 'sqlite' | 'indexeddb'): Promise<void>
       nonce: memory.nonce,
       ciphertext: memory.ciphertext,
       tag: memory.tag,
-      aad: memory.aad,
+      aad: memoryAad(memory.workspaceId, memory.memoryId, memory.revision),
     });
     expect(new TextDecoder().decode(memoryPlaintext)).toBe(MARKERS.memoryBody);
 
@@ -555,7 +583,7 @@ async function runRawRecordEvidence(kind: 'sqlite' | 'indexeddb'): Promise<void>
         nonce: memory.nonce,
         ciphertext: memory.ciphertext,
         tag: memory.tag,
-        aad: memory.aad,
+        aad: memoryAad(memory.workspaceId, memory.memoryId, memory.revision),
       }),
     ).rejects.toBeInstanceOf(VaultLocked);
     await expectNoPlaintextLeak(harness);
@@ -565,6 +593,52 @@ async function runRawRecordEvidence(kind: 'sqlite' | 'indexeddb'): Promise<void>
     expect(vault.state).toBe('unlocked');
     expect((await harness.workspaces.get(WORKSPACE_ID)).document.name).toBe(MARKERS.workspaceName);
     expect((await harness.sessions.getSession(WORKSPACE_ID, SESSION_ID)).payload).toBe(payload);
+
+    // 5. The memory AAD binds workspace, id, revision and kind: swapping any
+    //    bound field, or opening the ciphertext as another record kind, fails
+    //    authentication instead of returning plaintext.
+    await harness.workspaces.create(workspaceDocument(WORKSPACE_OTHER_ID));
+    const sealedOtherMemory = await vault.encrypt({
+      plaintext: encodeUtf8(MARKERS.memoryOtherBody),
+      aad: memoryAad(WORKSPACE_OTHER_ID, MEMORY_OTHER_ID, 1),
+    });
+    await harness.target.writeMemory({
+      memoryId: MEMORY_OTHER_ID,
+      workspaceId: WORKSPACE_OTHER_ID,
+      sealed: sealedOtherMemory,
+    });
+
+    const firstMemory = await harness.target.readMemory(MEMORY_ID);
+    const otherMemory = await harness.target.readMemory(MEMORY_OTHER_ID);
+    const expectRejected = async (record: MemoryRecord, aad: Uint8Array): Promise<void> => {
+      await expect(
+        vault.decrypt({
+          nonce: record.nonce,
+          ciphertext: record.ciphertext,
+          tag: record.tag,
+          aad,
+        }),
+      ).rejects.toBeInstanceOf(RecordAuthenticationFailed);
+    };
+
+    // Across memory ids in the same workspace and revision.
+    await expectRejected(
+      firstMemory,
+      memoryAad(firstMemory.workspaceId, otherMemory.memoryId, firstMemory.revision),
+    );
+    // Across workspaces for the same memory id and revision.
+    await expectRejected(
+      firstMemory,
+      memoryAad(otherMemory.workspaceId, firstMemory.memoryId, firstMemory.revision),
+    );
+    // Across revisions.
+    await expectRejected(
+      firstMemory,
+      memoryAad(firstMemory.workspaceId, firstMemory.memoryId, firstMemory.revision + 1),
+    );
+    // Cross-kind: a memory ciphertext is not a workspace or session record.
+    await expectRejected(firstMemory, recordAad('workspace', WORKSPACE_ID, 1));
+    await expectRejected(firstMemory, recordAad('session', `${WORKSPACE_ID}/${SESSION_ID}`, 1));
   } finally {
     await harness.close();
   }

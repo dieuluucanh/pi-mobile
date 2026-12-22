@@ -389,7 +389,9 @@ export function resolveProviderSelection(
   };
   return resolveConfig({
     workspace:
-      modelId === null ? workspace : { ...workspace, model: { provider: providerId, model: modelId } },
+      modelId === null
+        ? workspace
+        : { ...workspace, model: { provider: providerId, model: modelId } },
     catalog,
   });
 }

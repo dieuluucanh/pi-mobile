@@ -42,6 +42,7 @@ import type { RandomSource } from '../adapters/crypto/shared.js';
 import { createWebCryptoCryptoPort } from '../adapters/crypto/webcrypto.js';
 import { Conflict, NotFound, UnsupportedSchemaVersion } from '../errors.js';
 import type {
+  MemoryRepository,
   ProviderCatalogRepository,
   ProviderSecretRepository,
   SessionRepository,
@@ -185,6 +186,7 @@ export interface StoreAdapter {
   readonly kind: StoreAdapterKind;
   readonly workspaces: WorkspaceRepository;
   readonly sessions: SessionRepository;
+  readonly memories: MemoryRepository;
   readonly providers: ProviderCatalogRepository;
   readonly secrets: ProviderSecretRepository;
   open(): Promise<void>;
@@ -484,6 +486,10 @@ class ConformanceStoreAdapter implements StoreAdapter {
   }
 
   get sessions(): SessionRepository {
+    return this.#store();
+  }
+
+  get memories(): MemoryRepository {
     return this.#store();
   }
 
@@ -1291,6 +1297,191 @@ export function runStoreConformance(label: string, createAdapter: () => StoreAda
       if (refusal.storedVersion !== undefined) {
         expect(refusal.storedVersion).toBe(CURRENT_SUPPORTED_REVISION + 1);
       }
+    });
+
+    describe('memory repository', () => {
+      const MEMORY_A = 'memory-a';
+      const MEMORY_B = 'memory-b';
+      const MEMORY_C = 'memory-c';
+      const memoryDocument = (label: string): string => `opaque memory document: ${label}`;
+
+      it('creates and reads a memory record at revision 1', async () => {
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+        const created = await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_A,
+          memoryId: MEMORY_A,
+          document: memoryDocument('first'),
+        });
+        expect(created).toEqual({
+          ref: { workspaceId: WORKSPACE_A, memoryId: MEMORY_A, revision: 1 },
+          document: memoryDocument('first'),
+        });
+        expect(await adapter.memories.getMemory(created.ref)).toEqual(created);
+      });
+
+      it('treats memory ids as one namespace across workspaces', async () => {
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_B));
+        const created = await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_A,
+          memoryId: MEMORY_A,
+          document: memoryDocument('workspace a'),
+        });
+
+        // `memory_id` is the sole primary key: a duplicate in another
+        // workspace is a Conflict and never overwrites the stored row.
+        await expect(
+          adapter.memories.createMemory({
+            workspaceId: WORKSPACE_B,
+            memoryId: MEMORY_A,
+            document: memoryDocument('workspace b'),
+          }),
+        ).rejects.toBeInstanceOf(Conflict);
+
+        expect(await adapter.memories.getMemory(created.ref)).toEqual(created);
+        expect(await adapter.memories.listMemoryRefs(WORKSPACE_B)).toEqual([]);
+      });
+
+      it('lists by workspace and across all workspaces without crossing isolation', async () => {
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_B));
+        await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_A,
+          memoryId: MEMORY_B,
+          document: memoryDocument('a-second'),
+        });
+        await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_A,
+          memoryId: MEMORY_A,
+          document: memoryDocument('a-first'),
+        });
+        await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_B,
+          memoryId: MEMORY_C,
+          document: memoryDocument('b-first'),
+        });
+
+        expect(
+          (await adapter.memories.listMemoryRefs(WORKSPACE_A)).map((ref) => ref.memoryId),
+        ).toEqual([MEMORY_A, MEMORY_B]);
+        expect(await adapter.memories.listMemoryRefs(WORKSPACE_C)).toEqual([]);
+        expect(
+          (await adapter.memories.listMemoryRefs()).map(
+            (ref) => `${ref.workspaceId}/${ref.memoryId}`,
+          ),
+        ).toEqual([
+          `${WORKSPACE_A}/${MEMORY_A}`,
+          `${WORKSPACE_A}/${MEMORY_B}`,
+          `${WORKSPACE_B}/${MEMORY_C}`,
+        ]);
+
+        // A ref owned by workspace B is never returned by workspace A's list.
+        expect(
+          (await adapter.memories.listMemoryRefs(WORKSPACE_A)).map((ref) => ref.memoryId),
+        ).not.toContain(MEMORY_C);
+      });
+
+      it('updates optimistically and rejects stale revisions with Conflict', async () => {
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+        const created = await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_A,
+          memoryId: MEMORY_A,
+          document: memoryDocument('first'),
+        });
+        const updated = await adapter.memories.updateMemory({
+          ref: created.ref,
+          expectedRevision: 1,
+          document: memoryDocument('second'),
+        });
+        expect(updated).toEqual({
+          ref: { workspaceId: WORKSPACE_A, memoryId: MEMORY_A, revision: 2 },
+          document: memoryDocument('second'),
+        });
+        expect(await adapter.memories.getMemory(updated.ref)).toEqual(updated);
+
+        // A stale get ref is a Conflict with the stored revision, never an
+        // authentication failure.
+        await expect(adapter.memories.getMemory(created.ref)).rejects.toMatchObject({
+          code: 'Conflict',
+          expectedRevision: 1,
+          actualRevision: 2,
+        });
+        await expect(
+          adapter.memories.updateMemory({
+            ref: created.ref,
+            expectedRevision: 1,
+            document: memoryDocument('stale'),
+          }),
+        ).rejects.toBeInstanceOf(Conflict);
+        expect(await adapter.memories.getMemory(updated.ref)).toEqual(updated);
+      });
+
+      it('deletes only the expected revision and reports NotFound', async () => {
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+        const created = await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_A,
+          memoryId: MEMORY_A,
+          document: memoryDocument('first'),
+        });
+
+        await expect(
+          adapter.memories.getMemory({ ...created.ref, memoryId: 'missing-memory' }),
+        ).rejects.toBeInstanceOf(NotFound);
+        await expect(adapter.memories.deleteMemory(created.ref, 99)).rejects.toBeInstanceOf(
+          Conflict,
+        );
+        expect(await adapter.memories.getMemory(created.ref)).toEqual(created);
+
+        await adapter.memories.deleteMemory(created.ref, 1);
+        await expect(adapter.memories.getMemory(created.ref)).rejects.toBeInstanceOf(NotFound);
+        expect(await adapter.memories.listMemoryRefs(WORKSPACE_A)).toEqual([]);
+      });
+
+      it('preserves memory records across warm and cold restarts', async () => {
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+        const created = await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_A,
+          memoryId: MEMORY_A,
+          document: memoryDocument('warm'),
+        });
+
+        await adapter.restart('warm');
+        expect(await adapter.memories.getMemory(created.ref)).toEqual(created);
+
+        const second = await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_A,
+          memoryId: MEMORY_B,
+          document: memoryDocument('cold'),
+        });
+        await adapter.restart('cold');
+        expect(await adapter.memories.getMemory(created.ref)).toEqual(created);
+        expect(await adapter.memories.getMemory(second.ref)).toEqual(second);
+        expect(
+          (await adapter.memories.listMemoryRefs(WORKSPACE_A)).map((ref) => ref.memoryId),
+        ).toEqual([MEMORY_A, MEMORY_B]);
+      });
+
+      it('cascades memory records when a workspace is deleted', async () => {
+        const workspace = await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_B));
+        const removed = await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_A,
+          memoryId: MEMORY_A,
+          document: memoryDocument('cascade'),
+        });
+        const kept = await adapter.memories.createMemory({
+          workspaceId: WORKSPACE_B,
+          memoryId: MEMORY_C,
+          document: memoryDocument('kept'),
+        });
+
+        await adapter.workspaces.delete(WORKSPACE_A, workspace.revision);
+
+        await expect(adapter.memories.getMemory(removed.ref)).rejects.toBeInstanceOf(NotFound);
+        expect(await adapter.memories.listMemoryRefs(WORKSPACE_A)).toEqual([]);
+        // Another workspace's records are untouched.
+        expect(await adapter.memories.getMemory(kept.ref)).toEqual(kept);
+      });
     });
   });
 }

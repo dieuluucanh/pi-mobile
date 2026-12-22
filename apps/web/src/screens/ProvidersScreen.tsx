@@ -26,7 +26,11 @@ import {
 } from '@pi-mobile/core';
 import { createConfigExportService } from '@pi-mobile/storage';
 
-import { MODEL_INPUT_LABELS, MODEL_INPUT_MODALITIES, PROVIDER_PROTOCOL_LABELS } from '../lib/labels.js';
+import {
+  MODEL_INPUT_LABELS,
+  MODEL_INPUT_MODALITIES,
+  PROVIDER_PROTOCOL_LABELS,
+} from '../lib/labels.js';
 import {
   EMPTY_CATALOG,
   EMPTY_MODEL_FORM,
@@ -236,10 +240,7 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
       setErrorKey('providers.idRequired');
       return false;
     }
-    if (
-      providerEditing === null &&
-      providerById(catalog, providerForm.id.trim()) !== undefined
-    ) {
+    if (providerEditing === null && providerById(catalog, providerForm.id.trim()) !== undefined) {
       setErrorKey('error.conflict');
       return false;
     }
@@ -328,7 +329,7 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
       }
       setProviderEditing(next);
       setProviderForm(providerFormValues(next));
-        setStatusKey('providers.saved');
+      setStatusKey('providers.saved');
     });
   }
 
@@ -628,13 +629,13 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
                   patchProvider({ api: event.target.value as ProviderProtocol });
                 }}
               >
-                {(
-                  Object.keys(PROVIDER_PROTOCOL_LABELS) as readonly ProviderProtocol[]
-                ).map((protocol) => (
-                  <option key={protocol} value={protocol}>
-                    {PROVIDER_PROTOCOL_LABELS[protocol]}
-                  </option>
-                ))}
+                {(Object.keys(PROVIDER_PROTOCOL_LABELS) as readonly ProviderProtocol[]).map(
+                  (protocol) => (
+                    <option key={protocol} value={protocol}>
+                      {PROVIDER_PROTOCOL_LABELS[protocol]}
+                    </option>
+                  ),
+                )}
               </select>
             </div>
 
@@ -654,7 +655,8 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
                 }}
               />
               <p id="provider-origin" className="small muted">
-                {t('providers.endpointOrigin')}: {formEndpoint?.origin ?? t('providers.endpointDenied')}
+                {t('providers.endpointOrigin')}:{' '}
+                {formEndpoint?.origin ?? t('providers.endpointDenied')}
               </p>
             </div>
 

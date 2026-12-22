@@ -4,6 +4,7 @@ import {
   type ConfigLayerDocument,
   type WorkspaceDocument,
 } from '../contracts/index.js';
+import type { MemoryContext } from '../memory/context.js';
 import { appendMessage, createSessionPayload, type SessionPayload } from '../session/index.js';
 import { BUILT_IN_USE_CASES, resolveUseCase, type UseCaseId } from './catalog.js';
 
@@ -60,6 +61,13 @@ export interface CreateChatSessionInput {
   readonly createdAt: Date | string;
   /** Replaces the resolved prompt for this one new chat; never persisted back. */
   readonly promptOverride?: string;
+  /**
+   * Prebuilt memory context from the bounded scan; never raw memory records.
+   * Ignored entirely when `incognito` is true.
+   */
+  readonly memory?: MemoryContext | null;
+  /** Ephemeral chat: no memory context is injected. */
+  readonly incognito?: boolean;
 }
 
 export interface ChatSession {
@@ -174,6 +182,15 @@ export function createChatSession(input: CreateChatSessionInput): ChatSession {
     payload = appendMessage(payload, {
       role: 'user',
       text: workspaceData,
+      now: input.createdAt,
+    });
+  }
+  // An incognito chat never carries memory context. Otherwise the prebuilt
+  // context is one more user-role message, after the workspace data.
+  if (input.incognito !== true && input.memory?.text != null) {
+    payload = appendMessage(payload, {
+      role: 'user',
+      text: input.memory.text,
       now: input.createdAt,
     });
   }

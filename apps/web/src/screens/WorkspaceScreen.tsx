@@ -294,6 +294,28 @@ export function WorkspaceScreen({
             </select>
           </div>
 
+          {form.memoryScope === 'global' ? (
+            <fieldset className="field fieldset-reset">
+              <legend className="visually-hidden">{t('workspace.allowGlobalMemoryLabel')}</legend>
+              <label className="row" htmlFor="workspace-allow-global-memory">
+                <input
+                  id="workspace-allow-global-memory"
+                  type="checkbox"
+                  checked={form.allowGlobalMemory}
+                  disabled={busy}
+                  aria-describedby="workspace-allow-global-memory-hint"
+                  onChange={(event) => {
+                    patch({ allowGlobalMemory: event.target.checked });
+                  }}
+                />
+                {t('workspace.allowGlobalMemoryLabel')}
+              </label>
+              <p id="workspace-allow-global-memory-hint" className="notice">
+                {t('workspace.allowGlobalMemoryHint')}
+              </p>
+            </fieldset>
+          ) : null}
+
           <div className="field">
             <label className="field-label" htmlFor="workspace-system-prompt">
               {t('workspace.systemPromptLabel')}

@@ -103,13 +103,7 @@ describe('Utf8Decoder', () => {
   });
 
   it('rejects a truncated sequence at the end of the stream', () => {
-    for (const bytes of [
-      [0xe2],
-      [0xe2, 0x82],
-      [0xf0],
-      [0xf0, 0x9f],
-      [0xf0, 0x9f, 0x98],
-    ]) {
+    for (const bytes of [[0xe2], [0xe2, 0x82], [0xf0], [0xf0, 0x9f], [0xf0, 0x9f, 0x98]]) {
       const decoder = new Utf8Decoder();
       const result = decoder.push(Uint8Array.from(bytes));
       expect(result.ok).toBe(true);

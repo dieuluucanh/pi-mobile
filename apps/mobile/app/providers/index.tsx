@@ -23,11 +23,7 @@ import {
   SecondaryButton,
   useAccessibilityFocus,
 } from '../../components/Ui';
-import {
-  EMPTY_CATALOG,
-  PROVIDER_PROTOCOL_LABELS,
-  providerHasSecret,
-} from '../../lib/providers';
+import { EMPTY_CATALOG, PROVIDER_PROTOCOL_LABELS, providerHasSecret } from '../../lib/providers';
 import { tokens } from '../../tokens';
 
 export default function ProvidersIndexScreen() {

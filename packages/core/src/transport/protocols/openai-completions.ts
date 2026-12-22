@@ -42,12 +42,7 @@ import type { ThinkingLevel } from '../../contracts/index.js';
 import { readProviderAuthority } from '../../contracts/authority.js';
 import type { ProviderCredentials } from '../credentials.js';
 import { createTransportError, type TransportError } from '../errors.js';
-import type {
-  StreamErrorEvent,
-  StreamEvent,
-  StreamStopReason,
-  StreamUsage,
-} from '../events.js';
+import type { StreamErrorEvent, StreamEvent, StreamStopReason, StreamUsage } from '../events.js';
 import type { TransportMessageRole, TransportRequest } from '../port.js';
 import type { SseEvent } from '../sse.js';
 
@@ -265,7 +260,8 @@ function decodeUsage(value: unknown): StreamUsage | undefined | null {
   const input = numberField(value['prompt_tokens']);
   const output = numberField(value['completion_tokens']);
   const totalTokens = numberField(value['total_tokens']);
-  const cacheRead = promptDetails === undefined ? undefined : numberField(promptDetails['cached_tokens']);
+  const cacheRead =
+    promptDetails === undefined ? undefined : numberField(promptDetails['cached_tokens']);
 
   const usage: {
     input?: number;

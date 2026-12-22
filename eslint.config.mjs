@@ -92,6 +92,17 @@ export default tseslint.config(
     },
   },
   {
+    // Playwright e2e support: the fake provider process is Node test tooling,
+    // not product code, so it legitimately reaches `process` and `console`.
+    files: ['apps/web/e2e/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        console: 'readonly',
+        process: 'readonly',
+      },
+    },
+  },
+  {
     files: ['packages/core/src/**/*.ts'],
     ignores: ['packages/core/src/**/*.test.ts', 'packages/core/src/test-support/**'],
     rules: {

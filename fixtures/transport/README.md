@@ -48,17 +48,17 @@ contains an invalid JSON frame after a valid delta, `error` contains an
 in-stream provider error object, and `cancel` contains a partial delta plus
 frames that must be ignored after an external abort.
 
-| Path                                     | Scenario  | Notes                                        |
-| ---------------------------------------- | --------- | -------------------------------------------- |
-| `openai-completions-ok.sse`              | normal    | reasoning + two text deltas + usage + `[DONE]` |
-| `openai-completions-malformed.sse`       | malformed | invalid JSON frame after a text delta         |
-| `openai-completions-error.sse`            | error     | in-stream `error` object after a text delta  |
-| `openai-completions-cancel.sse`           | cancel    | partial text delta then ignorable frames     |
-| `anthropic-messages-ok.sse`              | normal    | `message_start`/block deltas/`message_delta`/`message_stop` |
-| `anthropic-messages-malformed.sse`       | malformed | invalid JSON frame after a text delta         |
-| `anthropic-messages-error.sse`            | error     | `error` event after a text delta             |
-| `anthropic-messages-cancel.sse`           | cancel    | partial text delta then ignorable frames     |
-| `openai-responses-ok.sse`                | normal    | created/reasoning/text deltas/completed       |
-| `openai-responses-malformed.sse`         | malformed | invalid JSON frame after a text delta         |
-| `openai-responses-error.sse`              | error     | `error` event after a text delta             |
-| `openai-responses-cancel.sse`             | cancel    | partial text delta then ignorable frames     |
+| Path                               | Scenario  | Notes                                                       |
+| ---------------------------------- | --------- | ----------------------------------------------------------- |
+| `openai-completions-ok.sse`        | normal    | reasoning + two text deltas + usage + `[DONE]`              |
+| `openai-completions-malformed.sse` | malformed | invalid JSON frame after a text delta                       |
+| `openai-completions-error.sse`     | error     | in-stream `error` object after a text delta                 |
+| `openai-completions-cancel.sse`    | cancel    | partial text delta then ignorable frames                    |
+| `anthropic-messages-ok.sse`        | normal    | `message_start`/block deltas/`message_delta`/`message_stop` |
+| `anthropic-messages-malformed.sse` | malformed | invalid JSON frame after a text delta                       |
+| `anthropic-messages-error.sse`     | error     | `error` event after a text delta                            |
+| `anthropic-messages-cancel.sse`    | cancel    | partial text delta then ignorable frames                    |
+| `openai-responses-ok.sse`          | normal    | created/reasoning/text deltas/completed                     |
+| `openai-responses-malformed.sse`   | malformed | invalid JSON frame after a text delta                       |
+| `openai-responses-error.sse`       | error     | `error` event after a text delta                            |
+| `openai-responses-cancel.sse`      | cancel    | partial text delta then ignorable frames                    |

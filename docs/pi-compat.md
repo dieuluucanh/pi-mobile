@@ -216,3 +216,51 @@ Pi-Mobile is compatible with the material described above and nothing more. It d
 
 Unknown data is preserved safely, newer product data is refused closed, and a compatibility
 question that the matched evidence cannot answer is reported instead of guessed.
+
+## 11. Provider wire protocols and shared SSE handling
+
+This is the outbound side of compatibility: how a provider request is shaped and how a streamed
+response is read. It records what the F2 transport implements; it does not claim every provider
+behaves identically.
+
+### The three wire protocols
+
+The protocol path is joined onto the configured provider base URL: the origin is preserved, `..`
+segments are resolved without escaping the base path, and a query or fragment on the base is
+dropped. A base URL that already ends in the joined path is not appended twice.
+
+| Protocol             | Joined path                                                | Request shape                                                                                                                                                                                                                                                                                        | Stream decoding                                                                                                                                                                                                            |
+| -------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openai-completions` | `chat/completions`                                         | `{ model, messages, stream: true, max_tokens, stream_options }`; the system prompt is a leading `system` message; `reasoning_effort` only when thinking is enabled, a level resolves and the model declares that level                                                                               | `choices[0].delta.content` → text, `delta.reasoning` or `reasoning_content` → thinking, `finish_reason` → stop reason, chunk `usage`; `[DONE]` terminates                                                                  |
+| `anthropic-messages` | `v1/messages` (a base ending in `v1` gets only `messages`) | `{ model, max_tokens, stream: true, messages }`; the system prompt is the top-level `system` field, never a message; `thinking: { type: 'enabled', budget_tokens }` only when the declared budget is a positive integer below `max_tokens`; `anthropic-version` only when the provider configures it | `message_start` → start (plus usage), `content_block_delta` `text_delta`/`thinking_delta`, `message_delta` → stop reason and usage, `message_stop` terminates; `ping`, `content_block_stop` and unknown events are ignored |
+| `openai-responses`   | `responses` (a base ending in `v1` becomes `v1/responses`) | `{ model, input, stream: true, max_output_tokens }`; the system prompt is the top-level `instructions` field; `reasoning: { effort, summary: 'auto' }` only when thinking is enabled and the model declares the level                                                                                | `response.output_text.delta` → text, `response.reasoning_summary_text.delta` → thinking, `response.completed`/`response.incomplete` → usage then stop, `response.failed`/`error` → error                                   |
+
+Every failure is a fixed, secret-free transport code. Provider ids, headers and provider error
+messages never survive into a normalized event.
+
+### Shared SSE handling
+
+All three adapters read the same byte stream through one bounded parser; none re-implements
+framing.
+
+- Bytes pass through the repo-local incremental, **fatal** UTF-8 decoder: a multi-byte code point
+  may split across chunks, and an invalid sequence is a typed `MalformedStream` failure, never
+  U+FFFD.
+- Line endings are CRLF, LF or a lone CR (a CRLF split across chunks is one terminator).
+- `data` lines append (joined with LF), `event` names the event, `id` sets the last event id, `:` is
+  a comment, and `retry` or an unknown field is ignored.
+- A blank line dispatches; an event with no `data` line is not dispatched.
+- The end of the stream never dispatches a pending event or a partial line: an incomplete tail is
+  dropped, not guessed.
+- Three budgets bound the work (`maxEventBytes`, `maxBufferedBytes`, `maxEvents`). Exceeding one is
+  `ResponseTooLarge`, malformed framing is `MalformedStream`, and both keep the events that were
+  already complete so the caller can deliver them and then terminate.
+- One terminal event ends a stream: a stop, or an error.
+
+### No raw frames are persisted
+
+The parser's output is the normalized event vocabulary and nothing else. No raw SSE frame or
+provider payload is written to storage by these modules; the app persists its own message records.
+A provider that deviates from the documented shapes is refused (`MalformedStream`) or maps to an
+ignored event, and that is a compatibility finding to report, not a behavior to patch around. No
+universal compatibility is claimed.

@@ -9,6 +9,7 @@
 import type { Page } from '@playwright/test';
 
 import {
+  FAKE_PROVIDER_BASE_URL,
   FAKE_PROVIDER_ORIGIN,
   SAVED_PROVIDER_SECRET,
   SESSION_PROVIDER_SECRET,
@@ -47,28 +48,6 @@ test('a provider shows its origin, Test succeeds and only the fake provider is c
   page,
   appOrigin,
 }) => {
-  await page.addInitScript(() => {
-    const original = window.fetch;
-    window.fetch = async (...args) => {
-      const init = args[1];
-      console.log(
-        'FETCH',
-        String(args[0]),
-        JSON.stringify(init === undefined ? null : Object.keys(init)),
-        JSON.stringify(init?.headers ?? null),
-        String(init?.body ?? '').slice(0, 40),
-      );
-      try {
-        const response = await original(...args);
-        console.log('FETCH OK', response.status);
-        return response;
-      } catch (error) {
-        console.log('FETCH THREW', String(error), error instanceof Error ? error.stack : '');
-        throw error;
-      }
-    };
-  });
-  page.on('console', (m) => { console.log('CONSOLE', m.type(), m.text()); });
   await page.goto('/');
   await createE2eVault(page);
   await openE2eProviders(page);
@@ -91,9 +70,9 @@ test('a provider shows its origin, Test succeeds and only the fake provider is c
 
   const observed = [...new Set(requests.list())];
   expect(observed).toContain(FAKE_PROVIDER_ORIGIN);
-  expect(observed.filter((origin) => origin !== appOrigin && origin !== FAKE_PROVIDER_ORIGIN)).toEqual(
-    [],
-  );
+  expect(
+    observed.filter((origin) => origin !== appOrigin && origin !== FAKE_PROVIDER_ORIGIN),
+  ).toEqual([]);
 });
 
 test('reload and unlock keep the catalog and the saved secret, but not a session-only secret', async ({
@@ -124,7 +103,9 @@ test('reload and unlock keep the catalog and the saved secret, but not a session
   await openE2eProviders(page);
 
   // The catalog survived: both providers are listed.
-  await expect(page.locator('.list-item-button').filter({ hasText: 'Saved secret provider' })).toBeVisible();
+  await expect(
+    page.locator('.list-item-button').filter({ hasText: 'Saved secret provider' }),
+  ).toBeVisible();
   await expect(
     page.locator('.list-item-button').filter({ hasText: 'Session secret provider' }),
   ).toBeVisible();
@@ -171,7 +152,7 @@ test('the exported config.json contains provider references but no secret value'
   expect(document.schemaVersion).toBe(1);
   expect(document.providers).toHaveLength(1);
   expect(document.providers[0]?.id).toBe('saved-provider');
-  expect(document.providers[0]?.baseUrl).toBe(FAKE_PROVIDER_ORIGIN);
+  expect(document.providers[0]?.baseUrl).toBe(FAKE_PROVIDER_BASE_URL);
   expect(document.providers[0]?.credentials?.apiKey).toMatch(/^sref_/);
 });
 

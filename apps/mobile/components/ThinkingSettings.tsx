@@ -64,7 +64,9 @@ export function ThinkingSettings({
             return;
           }
           const nextLevel = level ?? gating.levels[0];
-          onChange(nextLevel === undefined ? { enabled: false } : { enabled: true, level: nextLevel });
+          onChange(
+            nextLevel === undefined ? { enabled: false } : { enabled: true, level: nextLevel },
+          );
         }}
         style={styles.row}
       >

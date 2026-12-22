@@ -120,7 +120,9 @@ describe('transport error codes', () => {
   it('carries no secret and no extra field for any code', () => {
     for (const code of TRANSPORT_ERROR_CODES) {
       const error =
-        code === 'HttpStatus' ? createTransportError('HttpStatus', 401) : createTransportError(code);
+        code === 'HttpStatus'
+          ? createTransportError('HttpStatus', 401)
+          : createTransportError(code);
       for (const [key, value] of Object.entries(error)) {
         if (typeof value === 'string') {
           if (key === 'message') {

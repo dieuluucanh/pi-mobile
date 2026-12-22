@@ -22,23 +22,12 @@ import {
   type StreamEvent,
 } from '@pi-mobile/core';
 
-import {
-  createExpoConnectionDriver,
-  type ExpoFetchLike,
-} from './expo-driver.js';
+import { createExpoConnectionDriver, type ExpoFetchLike } from './expo-driver.js';
 import { createNodeConnectionDriver } from './node-driver.js';
 import { createProtocolBinding, runTransportPipeline } from './pipeline.js';
 import type { PeerVerifier } from './peer.js';
-import {
-  type AbortSignalLike,
-  type ConnectionDriver,
-  type TimerPort,
-} from './types.js';
-import {
-  createWebConnectionDriver,
-  type WebFetchInit,
-  type WebFetchLike,
-} from './web-driver.js';
+import { type AbortSignalLike, type ConnectionDriver, type TimerPort } from './types.js';
+import { createWebConnectionDriver, type WebFetchInit, type WebFetchLike } from './web-driver.js';
 
 const SCRIPT = [
   'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n',
@@ -47,8 +36,9 @@ const SCRIPT = [
 ].join('');
 
 const SCRIPT_BYTES = new TextEncoder().encode(SCRIPT);
-const CHUNKS: readonly Uint8Array[] = Array.from({ length: Math.ceil(SCRIPT_BYTES.length / 7) }, (_, index) =>
-  SCRIPT_BYTES.slice(index * 7, index * 7 + 7),
+const CHUNKS: readonly Uint8Array[] = Array.from(
+  { length: Math.ceil(SCRIPT_BYTES.length / 7) },
+  (_, index) => SCRIPT_BYTES.slice(index * 7, index * 7 + 7),
 );
 
 const EXPECTED_EVENTS: readonly StreamEvent[] = [

@@ -47,6 +47,8 @@ import type {
   AppendMessageInput,
   CreateSessionInput,
   DeleteSessionInput,
+  MemoryRef,
+  MemoryRepository,
   RenameSessionInput,
   SessionPage,
   SessionPageRequest,
@@ -57,6 +59,7 @@ import type {
   SetSessionArchivedInput,
   SQLiteDriver,
   SQLiteTransaction,
+  StoredMemory,
   StoredProviderCatalog,
   StoredProviderSecret,
   StoredSession,
@@ -71,6 +74,9 @@ export const WORKSPACE_RECORD_KIND = 'workspace' as const;
 
 /** AAD kind for an encrypted session payload. */
 export const SESSION_RECORD_KIND = 'session' as const;
+
+/** AAD kind for an encrypted memory document. */
+export const MEMORY_RECORD_KIND = 'memory' as const;
 
 /** AAD kind for the encrypted global provider catalog. */
 export const PROVIDER_CATALOG_RECORD_KIND = 'provider-catalog' as const;
@@ -119,6 +125,17 @@ interface WorkspaceRow extends EncryptedRow {
 interface SessionRow extends EncryptedRow {
   readonly workspace_id: string;
   readonly session_id: string;
+}
+
+interface MemoryRow extends EncryptedRow {
+  readonly workspace_id: string;
+  readonly memory_id: string;
+}
+
+interface MemoryRefRow {
+  readonly workspace_id: string;
+  readonly memory_id: string;
+  readonly revision: number;
 }
 
 interface ProviderCatalogRow extends EncryptedRow {
@@ -170,6 +187,21 @@ const SESSION_DELETE =
   'DELETE FROM sessions WHERE workspace_id = ? AND session_id = ? AND revision = ?';
 const SESSION_DELETE_WORKSPACE = 'DELETE FROM sessions WHERE workspace_id = ?';
 const SESSION_REVISION = 'SELECT revision FROM sessions WHERE workspace_id = ? AND session_id = ?';
+
+const MEMORY_SELECT_ONE =
+  'SELECT workspace_id, memory_id, nonce, ciphertext, tag, revision FROM memory WHERE workspace_id = ? AND memory_id = ?';
+const MEMORY_SELECT_REFS =
+  'SELECT workspace_id, memory_id, revision FROM memory WHERE workspace_id = ? ORDER BY memory_id';
+const MEMORY_SELECT_REFS_ALL =
+  'SELECT workspace_id, memory_id, revision FROM memory ORDER BY workspace_id, memory_id';
+const MEMORY_INSERT =
+  'INSERT INTO memory(memory_id, workspace_id, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?, ?)';
+const MEMORY_UPDATE =
+  'UPDATE memory SET nonce = ?, ciphertext = ?, tag = ?, revision = ? WHERE workspace_id = ? AND memory_id = ? AND revision = ?';
+const MEMORY_DELETE =
+  'DELETE FROM memory WHERE workspace_id = ? AND memory_id = ? AND revision = ?';
+const MEMORY_DELETE_WORKSPACE = 'DELETE FROM memory WHERE workspace_id = ?';
+const MEMORY_REVISION = 'SELECT workspace_id, revision FROM memory WHERE memory_id = ?';
 
 const CATALOG_SELECT_ONE =
   'SELECT scope, nonce, ciphertext, tag, revision FROM provider_catalog WHERE scope = ?';
@@ -265,6 +297,11 @@ function sessionRecordId(workspaceId: string, sessionId: string): string {
   return `${workspaceId}/${sessionId}`;
 }
 
+/** AAD id binding a memory record to one workspace and one global memory id. */
+function memoryRecordId(workspaceId: string, memoryId: string): string {
+  return `${workspaceId}/${memoryId}`;
+}
+
 /**
  * Workspace and session repositories over one `SQLiteDriver`.
  *
@@ -272,7 +309,7 @@ function sessionRecordId(workspaceId: string, sessionId: string): string {
  * workspace row (the index) and the session row (the payload) in one
  * transaction.
  */
-export class SqliteStore implements WorkspaceRepository, SessionRepository {
+export class SqliteStore implements WorkspaceRepository, SessionRepository, MemoryRepository {
   private readonly driver: SQLiteDriver;
   private readonly vault: Vault;
   private readonly encodeAad: RecordAadEncoder;
@@ -380,8 +417,11 @@ export class SqliteStore implements WorkspaceRepository, SessionRepository {
       if (existing.revision !== expectedRevision) {
         throw new Conflict(expectedRevision, existing.revision);
       }
-      // The index lives in the workspace row and every payload in `sessions`.
-      // Explicit deletes keep the cascade atomic even without FK enforcement.
+      // The index lives in the workspace row, every payload in `sessions` and
+      // every memory record in `memory`. Explicit deletes keep the cascade
+      // atomic even without FK enforcement; memory goes first so no record
+      // outlives the workspace row.
+      await tx.run(MEMORY_DELETE_WORKSPACE, [workspaceId]);
       await tx.run(SESSION_DELETE_WORKSPACE, [workspaceId]);
       const deleted = await tx.run(WORKSPACE_DELETE, [workspaceId, expectedRevision]);
       if (deleted.changes !== 1) {
@@ -548,6 +588,153 @@ export class SqliteStore implements WorkspaceRepository, SessionRepository {
       ]);
       if (deleted.changes !== 1) {
         throw new Conflict(input.expectedRevision, undefined);
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Memory
+  // -------------------------------------------------------------------------
+
+  async createMemory(input: {
+    workspaceId: string;
+    memoryId: string;
+    document: string;
+  }): Promise<StoredMemory> {
+    const revision = 1;
+    const sealed = await this.seal(
+      MEMORY_RECORD_KIND,
+      memoryRecordId(input.workspaceId, input.memoryId),
+      revision,
+      input.document,
+    );
+
+    return this.driver.transaction(async (tx) => {
+      // Existence only: the workspace document is never decrypted here.
+      const workspace = await tx.get<{ revision: number }>(WORKSPACE_REVISION, [input.workspaceId]);
+      if (workspace === undefined) {
+        throw new NotFound('workspace');
+      }
+      // `memory_id` is the sole primary key: the namespace is global, so a
+      // duplicate in ANY workspace is a Conflict, never an overwrite.
+      const existing = await tx.get<MemoryRefRow>(MEMORY_REVISION, [input.memoryId]);
+      if (existing !== undefined) {
+        throw new Conflict(undefined, existing.revision);
+      }
+      try {
+        await tx.run(MEMORY_INSERT, [
+          input.memoryId,
+          input.workspaceId,
+          sealed.nonce,
+          sealed.ciphertext,
+          sealed.tag,
+          revision,
+        ]);
+      } catch {
+        // A primary-key violation that raced the check above fails closed.
+        throw new Conflict(undefined, undefined);
+      }
+      return {
+        ref: { workspaceId: input.workspaceId, memoryId: input.memoryId, revision },
+        document: input.document,
+      };
+    });
+  }
+
+  async getMemory(ref: MemoryRef): Promise<StoredMemory> {
+    const row = await this.driver.get<MemoryRow>(MEMORY_SELECT_ONE, [
+      ref.workspaceId,
+      ref.memoryId,
+    ]);
+    if (row === undefined) {
+      throw new NotFound('memory');
+    }
+    // The AAD comes from the stored revision, so a stale ref is a Conflict
+    // instead of a misleading authentication failure.
+    if (row.revision !== ref.revision) {
+      throw new Conflict(ref.revision, row.revision);
+    }
+    const document = await this.openRecord(
+      MEMORY_RECORD_KIND,
+      memoryRecordId(row.workspace_id, row.memory_id),
+      row,
+    );
+    return {
+      ref: { workspaceId: row.workspace_id, memoryId: row.memory_id, revision: row.revision },
+      document,
+    };
+  }
+
+  async listMemoryRefs(workspaceId?: string): Promise<readonly MemoryRef[]> {
+    const rows =
+      workspaceId === undefined
+        ? await this.driver.all<MemoryRefRow>(MEMORY_SELECT_REFS_ALL)
+        : await this.driver.all<MemoryRefRow>(MEMORY_SELECT_REFS, [workspaceId]);
+    return rows.map((row) => ({
+      workspaceId: row.workspace_id,
+      memoryId: row.memory_id,
+      revision: row.revision,
+    }));
+  }
+
+  async updateMemory(input: {
+    ref: MemoryRef;
+    expectedRevision: number;
+    document: string;
+  }): Promise<StoredMemory> {
+    return this.driver.transaction(async (tx) => {
+      const row = await tx.get<MemoryRow>(MEMORY_SELECT_ONE, [
+        input.ref.workspaceId,
+        input.ref.memoryId,
+      ]);
+      if (row === undefined) {
+        throw new NotFound('memory');
+      }
+      if (row.revision !== input.expectedRevision) {
+        throw new Conflict(input.expectedRevision, row.revision);
+      }
+      const revision = row.revision + 1;
+      const sealed = await this.seal(
+        MEMORY_RECORD_KIND,
+        memoryRecordId(input.ref.workspaceId, input.ref.memoryId),
+        revision,
+        input.document,
+      );
+      const updated = await tx.run(MEMORY_UPDATE, [
+        sealed.nonce,
+        sealed.ciphertext,
+        sealed.tag,
+        revision,
+        input.ref.workspaceId,
+        input.ref.memoryId,
+        input.expectedRevision,
+      ]);
+      if (updated.changes !== 1) {
+        throw new Conflict(input.expectedRevision, undefined);
+      }
+      return {
+        ref: { workspaceId: input.ref.workspaceId, memoryId: input.ref.memoryId, revision },
+        document: input.document,
+      };
+    });
+  }
+
+  async deleteMemory(ref: MemoryRef, expectedRevision: number): Promise<void> {
+    await this.driver.transaction(async (tx) => {
+      const row = await tx.get<MemoryRow>(MEMORY_SELECT_ONE, [ref.workspaceId, ref.memoryId]);
+      if (row === undefined) {
+        throw new NotFound('memory');
+      }
+      if (row.revision !== expectedRevision) {
+        throw new Conflict(expectedRevision, row.revision);
+      }
+      const deleted = await tx.run(MEMORY_DELETE, [
+        ref.workspaceId,
+        ref.memoryId,
+        expectedRevision,
+      ]);
+      if (deleted.changes !== 1) {
+        throw new Conflict(expectedRevision, undefined);
       }
     });
   }

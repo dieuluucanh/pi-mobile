@@ -95,6 +95,61 @@ describe('F1 message catalog', () => {
     expect(providerKeys).toContain('providers.probeRequiresTest');
   });
 
+  it('ships every memory and incognito string in both locales', () => {
+    const expectedKeys = [
+      'memory.title',
+      'memory.empty',
+      'memory.count',
+      'memory.truncated',
+      'memory.unreadable',
+      'memory.search',
+      'memory.scope.workspace',
+      'memory.scope.global',
+      'memory.scope.off',
+      'memory.pinned',
+      'memory.pin',
+      'memory.unpin',
+      'memory.view',
+      'memory.edit',
+      'memory.delete',
+      'memory.deleteConfirm',
+      'memory.deleteAllUnpinned',
+      'memory.deleteAllConfirm',
+      'memory.remember',
+      'memory.rememberTitle',
+      'memory.rememberPreview',
+      'memory.rememberSave',
+      'memory.rememberCancel',
+      'memory.includeGlobal',
+      'memory.globalDisabled',
+      'memory.back',
+      'workspace.allowGlobalMemoryLabel',
+      'workspace.allowGlobalMemoryHint',
+      'chat.incognito',
+      'chat.incognitoNew',
+      'chat.incognitoEnded',
+      'chat.incognitoHint',
+      'chat.incognitoExit',
+      'chat.incognitoDiscardConfirm',
+      'chat.memoryIncluded',
+      'chat.memoryOff',
+      'chat.memoryTruncated',
+    ] as const;
+    for (const key of expectedKeys) {
+      expect(MESSAGE_KEYS).toContain(key);
+      expect(EN_MESSAGES[key].trim().length).toBeGreaterThan(0);
+      expect(TEST_MESSAGES[key]).toBe(`${TEST_LOCALE_PREFIX}${key}`);
+    }
+    const catalogKeys = MESSAGE_KEYS.filter(
+      (key) =>
+        key.startsWith('memory.') ||
+        key.startsWith('chat.incognito') ||
+        key.startsWith('chat.memory') ||
+        key.startsWith('workspace.allowGlobalMemory'),
+    );
+    expect(catalogKeys.sort()).toEqual([...expectedKeys].sort());
+  });
+
   it('exposes the surface through the i18n and package entry points', () => {
     expect(i18nApi.t).toBe(t);
     expect(i18nApi.EN_MESSAGES).toBe(EN_MESSAGES);

@@ -66,10 +66,7 @@ function request(overrides: Partial<TransportRequest> = {}): TransportRequest {
  * production record. A spread therefore cannot carry the secret; the adapter
  * must read it through `headerNames`.
  */
-function credentials(
-  name = 'authorization',
-  value = `Bearer ${FAKE_SECRET}`,
-): ProviderCredentials {
+function credentials(name = 'authorization', value = `Bearer ${FAKE_SECRET}`): ProviderCredentials {
   const headers = Object.freeze({ [name]: value });
   const result = { headerNames: Object.freeze([name]) } as ProviderCredentials;
   Object.defineProperty(result, 'headers', {
@@ -178,19 +175,16 @@ describe('buildOpenAiCompletionsRequest', () => {
   });
 
   it('omits the system message when the prompt is absent or empty', () => {
-    expect(
-      buildOpenAiCompletionsRequest(request(), credentials()).body.messages,
-    ).toEqual([{ role: 'user', content: 'hello' }]);
+    expect(buildOpenAiCompletionsRequest(request(), credentials()).body.messages).toEqual([
+      { role: 'user', content: 'hello' },
+    ]);
     expect(
       buildOpenAiCompletionsRequest(request({ systemPrompt: '' }), credentials()).body.messages,
     ).toEqual([{ role: 'user', content: 'hello' }]);
   });
 
   it('carries credential headers without spreading them and adds transport headers', () => {
-    const mapped = buildOpenAiCompletionsRequest(
-      request(),
-      credentials('x-api-key', FAKE_SECRET),
-    );
+    const mapped = buildOpenAiCompletionsRequest(request(), credentials('x-api-key', FAKE_SECRET));
 
     expect(mapped.headers).toEqual({
       'x-api-key': FAKE_SECRET,
@@ -289,9 +283,7 @@ describe('OpenAiCompletionsStreamDecoder', () => {
           },
         }),
       ),
-    ).toEqual([
-      { type: 'usage', usage: { input: 10, output: 5, cacheRead: 3, totalTokens: 15 } },
-    ]);
+    ).toEqual([{ type: 'usage', usage: { input: 10, output: 5, cacheRead: 3, totalTokens: 15 } }]);
     expect(decoder.push(raw('[DONE]'))).toEqual([{ type: 'stop', reason: 'stop' }]);
 
     // Terminal: later frames and finish are ignored.
@@ -317,9 +309,7 @@ describe('OpenAiCompletionsStreamDecoder', () => {
   ])('maps finish_reason %s to %s', (finishReason, expected) => {
     const decoder = new OpenAiCompletionsStreamDecoder();
     decoder.push(frame({ choices: [{ delta: {}, finish_reason: finishReason }] }));
-    expect(decoder.push(raw('[DONE]'))).toEqual([
-      { type: 'stop', reason: expected },
-    ]);
+    expect(decoder.push(raw('[DONE]'))).toEqual([{ type: 'stop', reason: expected }]);
   });
 
   it('emits a stop with the recorded reason when the stream ends without [DONE]', () => {
@@ -331,10 +321,7 @@ describe('OpenAiCompletionsStreamDecoder', () => {
 
   it('emits start then an unknown stop for an empty stream', () => {
     const decoder = new OpenAiCompletionsStreamDecoder();
-    expect(decoder.finish()).toEqual([
-      { type: 'start' },
-      { type: 'stop', reason: 'unknown' },
-    ]);
+    expect(decoder.finish()).toEqual([{ type: 'start' }, { type: 'stop', reason: 'unknown' }]);
   });
 
   it('maps an external abort to a terminal aborted stop and ignores later frames', () => {

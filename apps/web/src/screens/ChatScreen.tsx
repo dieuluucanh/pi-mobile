@@ -16,6 +16,8 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from 'react';
 import {
   appendMessage,
+  buildMemoryContext,
+  buildRememberedMemory,
   canSend,
   canStop,
   createChatSession,
@@ -23,8 +25,13 @@ import {
   createTransportError,
   decodeSessionPayload,
   encodeSessionPayload,
+  MEMORY_DATA_BEGIN,
+  memoryDocumentSource,
   payloadSystemPrompt,
+  rememberMemory,
   resolveChatTarget,
+  resolveMemoryAccess,
+  scanMemoryRecords,
   t,
   transcriptMessages,
   transcriptReducer,
@@ -35,6 +42,8 @@ import {
   type ChatTarget,
   type ChatTargetRefusal,
   type ConfigCatalog,
+  type MemoryContext,
+  type MemoryScopeRef,
   type MessageKey,
   type ModelChoice,
   type ModelDocument,
@@ -46,6 +55,7 @@ import {
   type WorkspaceDocument,
 } from '@pi-mobile/core';
 import type {
+  MemoryRepository,
   ProviderCatalogRepository,
   SessionRepository,
   StoredSession,
@@ -65,10 +75,12 @@ import type { WebTransport } from '../lib/transport.js';
 export interface ChatScreenProps {
   readonly workspace: StoredWorkspace;
   readonly repository: SessionRepository;
+  readonly memoryRepository: MemoryRepository;
   readonly catalogRepository: ProviderCatalogRepository;
   readonly secrets: SecretSource;
   readonly transport: WebTransport;
   readonly onSaveWorkspace: (document: WorkspaceDocument) => Promise<void>;
+  readonly onOpenMemory: () => void;
   readonly onBack: () => void;
 }
 
@@ -84,6 +96,21 @@ function targetNoticeKey(reason: ChatTargetRefusal): MessageKey {
     default:
       return 'error.generic';
   }
+}
+
+/** Editable consent draft for the Remember dialog; nothing is written until Save. */
+interface RememberDraft {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly createdAt: string;
+  readonly title: string;
+  readonly body: string;
+  readonly scope: 'workspace' | 'global';
+}
+
+/** Whether a stored payload already carries a memory context message. */
+function payloadHasMemory(payload: SessionPayload): boolean {
+  return transcriptMessages(payload).some((message) => message.text.includes(MEMORY_DATA_BEGIN));
 }
 
 /** Two-step delete: the destructive call runs only after a second click. */
@@ -139,10 +166,12 @@ function DeleteSessionControl({
 export function ChatScreen({
   workspace,
   repository,
+  memoryRepository,
   catalogRepository,
   secrets,
   transport,
   onSaveWorkspace,
+  onOpenMemory,
   onBack,
 }: ChatScreenProps) {
   const workspaceId = workspace.document.workspace_id;
@@ -158,6 +187,11 @@ export function ChatScreen({
   const [refreshToken, setRefreshToken] = useState(0);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState('');
+  const [includeGlobal, setIncludeGlobal] = useState(false);
+  const [memoryContext, setMemoryContext] = useState<MemoryContext | null>(null);
+  const [incognito, setIncognito] = useState(false);
+  const [confirmExitIncognito, setConfirmExitIncognito] = useState(false);
+  const [rememberDraft, setRememberDraft] = useState<RememberDraft | null>(null);
   const [transcript, dispatch] = useReducer(transcriptReducer, undefined, () =>
     createTranscriptState(),
   );
@@ -169,9 +203,33 @@ export function ChatScreen({
   const streaming = transcript.phase === 'streaming';
   const canWrite = opened !== null && payload !== null && !busy && !streaming;
 
-  const target = useMemo(
+  const memoryCeiling = workspace.document.memoryScope;
+  const memoryRequest = workspace.document.memory ?? 'off';
+  const memoryAccess = useMemo(
     () =>
-      catalog === null ? null : resolveChatTarget({ workspace: workspace.document, catalog }),
+      resolveMemoryAccess({
+        config: { memoryScopeCeiling: memoryCeiling },
+        workspace: workspace.document,
+        requestedScope: memoryRequest,
+        includeGlobal,
+      }),
+    [memoryCeiling, memoryRequest, workspace.document, includeGlobal],
+  );
+  // "Policy allows" means the request would reach global if explicitly included;
+  // the toggle itself still defaults off.
+  const globalAllowed = useMemo(
+    () =>
+      resolveMemoryAccess({
+        config: { memoryScopeCeiling: memoryCeiling },
+        workspace: workspace.document,
+        requestedScope: memoryRequest,
+        includeGlobal: true,
+      }).canReadGlobal,
+    [memoryCeiling, memoryRequest, workspace.document],
+  );
+
+  const target = useMemo(
+    () => (catalog === null ? null : resolveChatTarget({ workspace: workspace.document, catalog })),
     [catalog, workspace.document],
   );
 
@@ -260,17 +318,46 @@ export function ChatScreen({
     setArchived(entry?.archived ?? false);
     setRenaming(false);
     setRenameValue(entry?.title ?? '');
+    setMemoryContext(null);
+  }
+
+  /**
+   * One bounded memory read for the next chat. With global inclusion the refs
+   * span every workspace but only global summaries and this workspace's own
+   * records are kept; other workspaces' records are decrypted transiently and
+   * discarded.
+   */
+  async function collectMemoryContext(): Promise<MemoryContext | null> {
+    if (memoryAccess.scope === 'off') {
+      return null;
+    }
+    const refs = memoryAccess.canReadGlobal
+      ? await memoryRepository.listMemoryRefs()
+      : await memoryRepository.listMemoryRefs(workspaceId);
+    const scanned = await scanMemoryRecords(memoryDocumentSource(memoryRepository, refs));
+    const result = memoryAccess.canReadGlobal
+      ? {
+          ...scanned,
+          summaries: scanned.summaries.filter(
+            (summary) => summary.scope.kind === 'global' || summary.ref.workspaceId === workspaceId,
+          ),
+          unreadable: scanned.unreadable.filter((entry) => entry.ref.workspaceId === workspaceId),
+        }
+      : scanned;
+    return buildMemoryContext(result);
   }
 
   function handleCreate(): void {
     void run(async () => {
       const now = new Date().toISOString();
       const sessionId = newId();
+      const memory = await collectMemoryContext();
       const chat = createChatSession({
         workspace: workspace.document,
         useCaseId: newUseCaseId,
         sessionId,
         createdAt: now,
+        memory,
       });
       const encoded = encodeSessionPayload(chat.payload);
       if (!encoded.ok) {
@@ -279,6 +366,7 @@ export function ChatScreen({
       await repository.createSession({ workspaceId, sessionId, payload: encoded.value, now });
       bumpRefresh();
       await loadSession(sessionId);
+      setMemoryContext(memory);
     });
   }
 
@@ -296,6 +384,11 @@ export function ChatScreen({
     finalizedRef.current = true;
     dispatch({ type: 'finish', result });
     if (result.persistence === 'none') {
+      return;
+    }
+    if (incognito) {
+      // Ephemeral: the payload stays in component state, nothing is written.
+      setPayload(result.document);
       return;
     }
     const encoded = encodeSessionPayload(result.document);
@@ -382,6 +475,18 @@ export function ChatScreen({
     void run(async () => {
       const now = new Date().toISOString();
       const next = appendMessage(payload, { role: 'user', text, now });
+      dispatch({ type: 'draft', text: '' });
+      if (incognito) {
+        setPayload(next);
+        const ephemeralTurn = new TurnAccumulator({
+          document: next,
+          now,
+          model: { provider: chosen.provider.id, model: chosen.model.id },
+        });
+        turnRef.current = ephemeralTurn;
+        await streamTurn(ephemeralTurn, next, opened, chosen);
+        return;
+      }
       const encoded = encodeSessionPayload(next);
       if (!encoded.ok) {
         throw new Error('chat payload could not be encoded');
@@ -399,7 +504,6 @@ export function ChatScreen({
       }
       setOpened(stored);
       setPayload(decoded.value);
-      dispatch({ type: 'draft', text: '' });
       bumpRefresh();
 
       const turn = new TurnAccumulator({
@@ -418,13 +522,7 @@ export function ChatScreen({
 
   function handleRetry(): void {
     const previous = turnRef.current;
-    if (
-      previous === null ||
-      opened === null ||
-      payload === null ||
-      target === null ||
-      !target.ok
-    ) {
+    if (previous === null || opened === null || payload === null || target === null || !target.ok) {
       return;
     }
     const retried = previous.retry();
@@ -496,15 +594,144 @@ export function ChatScreen({
     });
   }
 
+  /** Start an ephemeral chat: payload in state, no session row, no memory read. */
+  function handleStartIncognito(): void {
+    const now = new Date().toISOString();
+    const sessionId = newId();
+    const chat = createChatSession({
+      workspace: workspace.document,
+      useCaseId: newUseCaseId,
+      sessionId,
+      createdAt: now,
+      incognito: true,
+    });
+    setIncognito(true);
+    setConfirmExitIncognito(false);
+    setOpened({ workspaceId, sessionId, payload: '', revision: 0 });
+    setPayload(chat.payload);
+    setActiveSessionId(null);
+    setTitle(t('chat.incognito'));
+    setArchived(false);
+    setRenaming(false);
+    setMemoryContext(null);
+    setRememberDraft(null);
+    setErrorKey(null);
+    dispatch({ type: 'draft', text: '' });
+  }
+
+  /** Discard the ephemeral chat after the explicit confirmation. */
+  function handleExitIncognito(): void {
+    setConfirmExitIncognito(false);
+    setIncognito(false);
+    setOpened(null);
+    setPayload(null);
+    setActiveSessionId(null);
+    setTitle('');
+    setArchived(false);
+    setRememberDraft(null);
+    setMemoryContext(null);
+    dispatch({ type: 'draft', text: '' });
+  }
+
+  /** Open the consent dialog for the latest message; nothing is written yet. */
+  function startRemember(): void {
+    const latest = transcript.messages.at(-1);
+    if (opened === null || latest === undefined) {
+      return;
+    }
+    const scope: MemoryScopeRef = { kind: 'workspace', workspaceId };
+    const document = buildRememberedMemory({
+      id: newId(),
+      scope,
+      sessionId: opened.sessionId,
+      createdAt: new Date().toISOString(),
+      text: latest.text,
+    });
+    setRememberDraft({
+      id: document.id,
+      sessionId: opened.sessionId,
+      createdAt: document.provenance.createdAt,
+      title: document.title,
+      body: document.body,
+      scope: 'workspace',
+    });
+  }
+
+  /** One write through `rememberMemory`, only after Save. */
+  async function saveRemember(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const draft = rememberDraft;
+    if (draft === null) {
+      return;
+    }
+    setBusy(true);
+    setErrorKey(null);
+    try {
+      const scope: MemoryScopeRef =
+        draft.scope === 'global' ? { kind: 'global' } : { kind: 'workspace', workspaceId };
+      const document = buildRememberedMemory({
+        id: draft.id,
+        scope,
+        sessionId: draft.sessionId,
+        createdAt: draft.createdAt,
+        text: draft.body,
+        title: draft.title,
+      });
+      const access =
+        draft.scope === 'global'
+          ? resolveMemoryAccess({
+              config: { memoryScopeCeiling: memoryCeiling },
+              workspace: workspace.document,
+              requestedScope: 'global',
+              includeGlobal: true,
+            })
+          : memoryAccess;
+      const result = await rememberMemory({
+        target: memoryRepository,
+        workspaceId,
+        access,
+        document,
+        incognito,
+      });
+      if (!result.written) {
+        setErrorKey(result.reason === 'global-denied' ? 'memory.globalDisabled' : 'error.generic');
+        return;
+      }
+      setRememberDraft(null);
+    } catch (error) {
+      setErrorKey(errorMessageKey(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const messages = transcript.messages;
 
   return (
     <div className="stack">
       <div className="row-between">
         <h2 className="panel-title">{workspace.document.name}</h2>
-        <button className="button button-small" type="button" onClick={onBack}>
-          {t('workspace.select')}
-        </button>
+        <div className="row">
+          {incognito ? null : (
+            <button className="button button-small" type="button" onClick={onOpenMemory}>
+              {t('memory.title')}
+            </button>
+          )}
+          <button
+            className="button button-small"
+            type="button"
+            disabled={incognito && streaming}
+            onClick={
+              incognito
+                ? () => {
+                    setConfirmExitIncognito(true);
+                  }
+                : onBack
+            }
+          >
+            {incognito ? t('chat.incognitoExit') : t('workspace.select')}
+          </button>
+        </div>
       </div>
 
       <div className="layout-split">
@@ -512,29 +739,79 @@ export function ChatScreen({
           <h2 id="sessions-title" className="panel-title">
             {t('session.listLabel')}
           </h2>
-          <SessionList
-            workspaceId={workspaceId}
-            repository={repository}
-            activeSessionId={activeSessionId}
-            refreshToken={refreshToken}
-            onSelect={(sessionId) => void run(() => loadSession(sessionId))}
-          />
-          <UseCaseSelector
-            id="new-session-use-case"
-            value={newUseCaseId}
-            disabled={busy}
-            onChange={(useCaseId) => {
-              setNewUseCaseId(useCaseId);
-            }}
-          />
-          <button
-            className="button button-primary"
-            type="button"
-            disabled={busy}
-            onClick={handleCreate}
-          >
-            {t('session.create')}
-          </button>
+          {incognito ? (
+            <>
+              <p className="notice">{t('chat.incognitoHint')}</p>
+              {confirmExitIncognito ? (
+                <div className="stack" role="group" aria-label={t('chat.incognitoExit')}>
+                  <p className="alert">{t('chat.incognitoDiscardConfirm')}</p>
+                  <div className="row">
+                    <button
+                      className="button button-danger"
+                      type="button"
+                      onClick={handleExitIncognito}
+                    >
+                      {t('common.confirm')}
+                    </button>
+                    <button
+                      className="button"
+                      type="button"
+                      onClick={() => {
+                        setConfirmExitIncognito(false);
+                      }}
+                    >
+                      {t('common.cancel')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  className="button"
+                  type="button"
+                  disabled={streaming}
+                  onClick={() => {
+                    setConfirmExitIncognito(true);
+                  }}
+                >
+                  {t('chat.incognitoExit')}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <SessionList
+                workspaceId={workspaceId}
+                repository={repository}
+                activeSessionId={activeSessionId}
+                refreshToken={refreshToken}
+                onSelect={(sessionId) => void run(() => loadSession(sessionId))}
+              />
+              <UseCaseSelector
+                id="new-session-use-case"
+                value={newUseCaseId}
+                disabled={busy}
+                onChange={(useCaseId) => {
+                  setNewUseCaseId(useCaseId);
+                }}
+              />
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={busy}
+                onClick={handleCreate}
+              >
+                {t('session.create')}
+              </button>
+              <button
+                className="button"
+                type="button"
+                disabled={busy || streaming}
+                onClick={handleStartIncognito}
+              >
+                {t('chat.incognitoNew')}
+              </button>
+            </>
+          )}
         </section>
 
         <section className="panel stack" aria-labelledby="chat-title">
@@ -544,6 +821,45 @@ export function ChatScreen({
             </h2>
             {payload === null ? null : <ActiveUseCaseChip label={activeUseCaseLabel(payload)} />}
           </div>
+
+          {payload === null ? null : (
+            <div className="row">
+              {incognito ? (
+                <span
+                  className="chip chip-badge"
+                  aria-live="polite"
+                  aria-label={`${t('chat.incognito')}: ${t('chat.incognitoHint')}`}
+                  title={t('chat.incognitoHint')}
+                >
+                  {t('chat.incognito')}
+                </span>
+              ) : (
+                <span className="chip chip-badge" aria-live="polite">
+                  {memoryContext !== null && memoryContext.included > 0
+                    ? `${t('chat.memoryIncluded')} (${String(memoryContext.included)})`
+                    : payloadHasMemory(payload)
+                      ? t('chat.memoryIncluded')
+                      : t('chat.memoryOff')}
+                </span>
+              )}
+              {!incognito && globalAllowed ? (
+                <label className="row small">
+                  <input
+                    type="checkbox"
+                    checked={includeGlobal}
+                    onChange={(event) => {
+                      setIncludeGlobal(event.target.checked);
+                    }}
+                  />
+                  {t('memory.includeGlobal')}
+                </label>
+              ) : null}
+            </div>
+          )}
+
+          {!incognito && memoryContext?.truncated === true ? (
+            <p className="notice">{t('chat.memoryTruncated')}</p>
+          ) : null}
 
           {archived ? <span className="chip chip-badge">{t('session.archivedBadge')}</span> : null}
 
@@ -693,56 +1009,148 @@ export function ChatScreen({
                 ) : null}
               </form>
 
-              <div className="row">
-                {renaming ? (
-                  <form className="row grow" onSubmit={handleRename}>
+              {incognito ? null : (
+                <button
+                  className="button button-small"
+                  type="button"
+                  disabled={busy || streaming || messages.length === 0}
+                  onClick={startRemember}
+                >
+                  {t('memory.remember')}
+                </button>
+              )}
+
+              {rememberDraft === null ? null : (
+                <form className="stack" onSubmit={(event) => void saveRemember(event)}>
+                  <h3 className="panel-title">{t('memory.rememberTitle')}</h3>
+                  <div className="field">
+                    <label className="field-label" htmlFor="chat-remember-title">
+                      {t('memory.title')}
+                    </label>
                     <input
-                      className="input grow"
-                      aria-label={t('session.titleLabel')}
-                      value={renameValue}
-                      autoFocus
+                      id="chat-remember-title"
+                      className="input"
+                      value={rememberDraft.title}
+                      disabled={busy}
                       onChange={(event) => {
-                        setRenameValue(event.target.value);
+                        setRememberDraft((draft) =>
+                          draft === null ? null : { ...draft, title: event.target.value },
+                        );
                       }}
                     />
-                    <button className="button button-small" type="submit">
-                      {t('common.save')}
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="chat-remember-body">
+                      {t('memory.rememberPreview')}
+                    </label>
+                    <textarea
+                      id="chat-remember-body"
+                      className="textarea"
+                      value={rememberDraft.body}
+                      disabled={busy}
+                      onChange={(event) => {
+                        setRememberDraft((draft) =>
+                          draft === null ? null : { ...draft, body: event.target.value },
+                        );
+                      }}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="chat-remember-scope">
+                      {t('workspace.memoryScopeLabel')}
+                    </label>
+                    <select
+                      id="chat-remember-scope"
+                      className="select"
+                      value={rememberDraft.scope}
+                      disabled={busy}
+                      onChange={(event) => {
+                        setRememberDraft((draft) =>
+                          draft === null
+                            ? null
+                            : {
+                                ...draft,
+                                scope: event.target.value === 'global' ? 'global' : 'workspace',
+                              },
+                        );
+                      }}
+                    >
+                      <option value="workspace">{t('memory.scope.workspace')}</option>
+                      {globalAllowed ? (
+                        <option value="global">{t('memory.scope.global')}</option>
+                      ) : null}
+                    </select>
+                  </div>
+                  <div className="row">
+                    <button className="button button-primary" type="submit" disabled={busy}>
+                      {t('memory.rememberSave')}
                     </button>
+                    <button
+                      className="button"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setRememberDraft(null);
+                      }}
+                    >
+                      {t('memory.rememberCancel')}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {incognito ? null : (
+                <div className="row">
+                  {renaming ? (
+                    <form className="row grow" onSubmit={handleRename}>
+                      <input
+                        className="input grow"
+                        aria-label={t('session.titleLabel')}
+                        value={renameValue}
+                        autoFocus
+                        onChange={(event) => {
+                          setRenameValue(event.target.value);
+                        }}
+                      />
+                      <button className="button button-small" type="submit">
+                        {t('common.save')}
+                      </button>
+                      <button
+                        className="button button-small"
+                        type="button"
+                        onClick={() => {
+                          setRenaming(false);
+                        }}
+                      >
+                        {t('common.cancel')}
+                      </button>
+                    </form>
+                  ) : (
                     <button
                       className="button button-small"
                       type="button"
+                      disabled={!canWrite}
                       onClick={() => {
-                        setRenaming(false);
+                        setRenameValue(title);
+                        setRenaming(true);
                       }}
                     >
-                      {t('common.cancel')}
+                      {t('session.rename')}
                     </button>
-                  </form>
-                ) : (
+                  )}
+
                   <button
                     className="button button-small"
                     type="button"
                     disabled={!canWrite}
-                    onClick={() => {
-                      setRenameValue(title);
-                      setRenaming(true);
-                    }}
+                    onClick={handleArchive}
                   >
-                    {t('session.rename')}
+                    {archived ? t('session.unarchive') : t('session.archive')}
                   </button>
-                )}
 
-                <button
-                  className="button button-small"
-                  type="button"
-                  disabled={!canWrite}
-                  onClick={handleArchive}
-                >
-                  {archived ? t('session.unarchive') : t('session.archive')}
-                </button>
-
-                <DeleteSessionControl disabled={!canWrite} onConfirm={handleDelete} />
-              </div>
+                  <DeleteSessionControl disabled={!canWrite} onConfirm={handleDelete} />
+                </div>
+              )}
             </>
           )}
         </section>

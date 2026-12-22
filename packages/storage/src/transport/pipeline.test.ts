@@ -233,7 +233,9 @@ interface FakeVerifier {
   readonly calls: number;
 }
 
-function tlsVerifier(capabilities: readonly ('tls' | 'connected-address')[] = ['tls']): FakeVerifier {
+function tlsVerifier(
+  capabilities: readonly ('tls' | 'connected-address')[] = ['tls'],
+): FakeVerifier {
   let calls = 0;
   return {
     get calls() {
@@ -323,7 +325,9 @@ describe('runTransportPipeline success path', () => {
       { type: 'text-delta', text: 'lo' },
       { type: 'stop', reason: 'stop' },
     ]);
-    expect(events.filter((event) => event.type === 'stop' || event.type === 'error')).toHaveLength(1);
+    expect(events.filter((event) => event.type === 'stop' || event.type === 'error')).toHaveLength(
+      1,
+    );
     expect(driver.requests).toHaveLength(1);
     expect(verifier.calls).toBe(1);
     expect(body.cancels).toEqual(['terminal']);
@@ -349,9 +353,7 @@ describe('runTransportPipeline status and redirect handling', () => {
     const driver = fakeDriver({ status: 302, body: body.body });
     const { events, timers } = await run({ driver: driver.driver });
 
-    expect(events).toEqual([
-      { type: 'error', error: createTransportError('RedirectRefused') },
-    ]);
+    expect(events).toEqual([{ type: 'error', error: createTransportError('RedirectRefused') }]);
     expect(body.reads).toBe(0);
     expect(body.cancels).toEqual(['redirect']);
     expect(driver.requests).toHaveLength(1);
@@ -365,9 +367,7 @@ describe('runTransportPipeline status and redirect handling', () => {
     });
 
     expect(terminalCode(events)).toBe('HttpStatus');
-    expect(events).toEqual([
-      { type: 'error', error: createTransportError('HttpStatus', 401) },
-    ]);
+    expect(events).toEqual([{ type: 'error', error: createTransportError('HttpStatus', 401) }]);
     expect(JSON.stringify(events)).not.toContain('Unauthorized');
     expect(JSON.stringify(events)).not.toContain('sk-live');
     expect(body.reads).toBe(0);
@@ -494,10 +494,7 @@ describe('runTransportPipeline abort', () => {
     signal.abort();
     const { events } = await runPromise;
 
-    expect(events).toEqual([
-      { type: 'start' },
-      { type: 'stop', reason: 'aborted' },
-    ]);
+    expect(events).toEqual([{ type: 'start' }, { type: 'stop', reason: 'aborted' }]);
     expect(body.cancels).toEqual(['interrupted']);
     expect(timers.pending).toBe(0);
   });

@@ -132,6 +132,39 @@ async function populate(harness: PageHarness, count: number): Promise<void> {
   }
 }
 
+/**
+ * Seeds a large corpus with one workspace write.
+ *
+ * `listSessionsPage` reads only the encrypted workspace document's session
+ * index (`readIndex`); the per-session payload rows are not part of the read
+ * path under test here. Building the corpus one `createSession` at a time
+ * re-seals the whole growing workspace document on every call (quadratic: the
+ * 500th create rewrites an index of 500 entries), which pushed this test past
+ * Vitest's 5000 ms timeout under full-suite load while its reads take ~20 ms.
+ * Writing the same 500 index entries in a single `create` keeps the corpus at
+ * 500 and the read path real (real adapter, real encrypted document, real
+ * decryption) without the quadratic setup. The paging assertions and
+ * `expectIndexOnlyReads` are unchanged, and the small-corpus tests above still
+ * cover `createSession`.
+ */
+async function populateIndex(harness: PageHarness, count: number): Promise<void> {
+  const parsed = parseWorkspaceDocument({
+    schemaVersion: 1,
+    workspace_id: WORKSPACE_ID,
+    name: 'Page workspace',
+    sessionIndex: Array.from({ length: count }, (_, index) => ({
+      id: sessionId(index),
+      title: `Session ${index}`,
+      updatedAt: sessionTimestamp(index),
+      archived: false,
+    })),
+  });
+  if (!parsed.ok) {
+    throw new Error('invalid workspace fixture');
+  }
+  await harness.store.create(parsed.value);
+}
+
 /** Counter-based entropy: distinct nonces, no platform RNG, no wall clock. */
 class CounterRandom implements RandomSource {
   private counter = 0;
@@ -403,7 +436,7 @@ describe.each(adapters)('listSessionsPage over %s', (_label, createHarness) => {
 
   it('pages the 500-session corpus in the documented order', async () => {
     const harness = await createHarness();
-    await populate(harness, 500);
+    await populateIndex(harness, 500);
     const expected = expectedSessionIds(500);
 
     harness.resetObservations();

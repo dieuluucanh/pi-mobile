@@ -67,9 +67,7 @@ const PROTOCOLS: readonly ProtocolFixture[] = [
 const OK_TEXT = 'Héllo 😀 → done';
 
 function fixtureBytes(name: ProtocolName, scenario: string): Uint8Array {
-  const bytes: unknown = readFileSync(
-    new URL(`${name}-${scenario}.sse`, FIXTURE_ROOT),
-  );
+  const bytes: unknown = readFileSync(new URL(`${name}-${scenario}.sse`, FIXTURE_ROOT));
   if (!(bytes instanceof Uint8Array)) {
     throw new Error('expected fixture bytes');
   }

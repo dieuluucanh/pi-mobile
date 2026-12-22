@@ -2,10 +2,11 @@
  * Workspace form model and form.
  *
  * The form edits the workspace defaults stored inside the encrypted workspace
- * document: use case, thinking, memory scope, system prompt and the
- * AGENTS.md/notes workspace data. `buildMobileWorkspaceDocument` validates the
- * result through the shared contract and preserves the parts of the document
- * the form does not edit (session index, trust, policy) on update.
+ * document: use case, thinking, memory scope, the memory request, the global
+ * memory opt-in, system prompt and the AGENTS.md/notes workspace data.
+ * `buildMobileWorkspaceDocument` validates the result through the shared
+ * contract and preserves the parts of the document the form does not edit
+ * (session index, trust, tools/preprocessing policy) on update.
  */
 import { useState } from 'react';
 import { StyleSheet, Switch, View } from 'react-native';
@@ -42,6 +43,7 @@ export interface MobileWorkspaceFormValues {
   readonly thinkingEnabled: boolean;
   readonly thinkingLevel: ThinkingLevel;
   readonly memoryScope: MemoryScope;
+  readonly allowGlobalMemory: boolean;
   readonly systemPrompt: string;
   readonly agentsMd: string;
   readonly notes: string;
@@ -54,6 +56,7 @@ export const DEFAULT_MOBILE_WORKSPACE_FORM: MobileWorkspaceFormValues = Object.f
   thinkingEnabled: false,
   thinkingLevel: 'medium',
   memoryScope: 'off',
+  allowGlobalMemory: false,
   systemPrompt: '',
   agentsMd: '',
   notes: '',
@@ -87,6 +90,7 @@ export function mobileWorkspaceFormValues(document: WorkspaceDocument): MobileWo
     thinkingEnabled: document.thinking?.enabled ?? false,
     thinkingLevel: document.thinking?.level ?? 'medium',
     memoryScope: document.memoryScope,
+    allowGlobalMemory: document.policy.allowGlobalMemory,
     systemPrompt: document.systemPrompt ?? '',
     agentsMd: document.instructions.agentsMd ?? '',
     notes: document.instructions.notes ?? '',
@@ -124,10 +128,17 @@ export function buildMobileWorkspaceDocument(input: {
       agentsMd: textOrNull(values.agentsMd),
       notes: textOrNull(values.notes),
     },
+    // The selector writes the ceiling and the workspace's own request together;
+    // the ceiling stays the upper bound the access resolver enforces.
     memoryScope: values.memoryScope,
+    memory: values.memoryScope,
     sessionIndex: base?.sessionIndex ?? [],
     trust: base?.trust ?? 'untrusted',
-    policy: base?.policy ?? { allowGlobalMemory: false, tools: null, preprocessing: null },
+    policy: {
+      allowGlobalMemory: values.allowGlobalMemory,
+      tools: base?.policy.tools ?? null,
+      preprocessing: base?.policy.preprocessing ?? null,
+    },
   };
   const parsed = parseWorkspaceDocument(candidate);
   if (!parsed.ok) {
@@ -247,6 +258,24 @@ export function WorkspaceForm({
           })}
         </View>
       </View>
+
+      {form.memoryScope === 'global' ? (
+        <View style={styles.fieldGroup}>
+          <View style={styles.inline}>
+            <BodyText>{t('workspace.allowGlobalMemoryLabel')}</BodyText>
+            <Switch
+              accessibilityLabel={t('workspace.allowGlobalMemoryLabel')}
+              accessibilityHint={t('workspace.allowGlobalMemoryHint')}
+              value={form.allowGlobalMemory}
+              disabled={busy}
+              onValueChange={(allowGlobalMemory) => {
+                patch({ allowGlobalMemory });
+              }}
+            />
+          </View>
+          <BodyText muted>{t('workspace.allowGlobalMemoryHint')}</BodyText>
+        </View>
+      ) : null}
 
       <Field label={t('workspace.systemPromptLabel')}>
         <AppTextInput

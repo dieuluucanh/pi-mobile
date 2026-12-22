@@ -14,6 +14,7 @@ import { errorMessageKey } from './lib/errors.js';
 import { createWebStorage, newId, type WebStorage } from './lib/storage.js';
 import { buildWorkspaceDocument, type WorkspaceFormValues } from './lib/workspace.js';
 import { ChatScreen } from './screens/ChatScreen.js';
+import { MemoryScreen } from './screens/MemoryScreen.js';
 import { ProvidersScreen } from './screens/ProvidersScreen.js';
 import { VaultScreen } from './screens/VaultScreen.js';
 import { WorkspaceScreen } from './screens/WorkspaceScreen.js';
@@ -25,6 +26,7 @@ export function App() {
   const [vaultState, setVaultState] = useState<VaultState>('new');
   const [workspaces, setWorkspaces] = useState<readonly StoredWorkspace[]>([]);
   const [chatWorkspaceId, setChatWorkspaceId] = useState<string | null>(null);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
@@ -111,6 +113,7 @@ export function App() {
       setVaultState(fresh.vault.state);
       setWorkspaces([]);
       setChatWorkspaceId(null);
+      setMemoryOpen(false);
       setProvidersOpen(false);
       setErrorKey(null);
       setStatusKey(null);
@@ -176,6 +179,7 @@ export function App() {
       await storage.store.delete(workspace.document.workspace_id, workspace.revision);
       if (chatWorkspaceId === workspace.document.workspace_id) {
         setChatWorkspaceId(null);
+        setMemoryOpen(false);
       }
       await reloadWorkspaces();
       setStatusKey('workspace.deleted');
@@ -188,6 +192,7 @@ export function App() {
   }
 
   function handleBackToWorkspaces(): void {
+    setMemoryOpen(false);
     setChatWorkspaceId(null);
     void reloadWorkspaces().catch(() => {
       setErrorKey('error.generic');
@@ -244,15 +249,29 @@ export function App() {
         }}
       />
     );
+  } else if (memoryOpen && chatWorkspace !== null) {
+    content = (
+      <MemoryScreen
+        workspace={chatWorkspace}
+        repository={storage.store}
+        onBack={() => {
+          setMemoryOpen(false);
+        }}
+      />
+    );
   } else if (chatWorkspace !== null) {
     content = (
       <ChatScreen
         workspace={chatWorkspace}
         repository={storage.store}
+        memoryRepository={storage.store}
         catalogRepository={storage.store.providerCatalog}
         secrets={storage.secretSources}
         transport={storage.transport}
         onSaveWorkspace={handleSaveWorkspaceDocument}
+        onOpenMemory={() => {
+          setMemoryOpen(true);
+        }}
         onBack={handleBackToWorkspaces}
       />
     );

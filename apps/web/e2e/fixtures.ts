@@ -21,6 +21,13 @@ export const FAKE_PROVIDER_PORT = 8787;
 /** The one designated provider origin, plain HTTP on loopback. */
 export const FAKE_PROVIDER_ORIGIN = `http://127.0.0.1:${FAKE_PROVIDER_PORT}`;
 
+/**
+ * The designated provider base URL. The fake provider serves the canonical
+ * protocol paths under `/v1` (matching a real OpenAI/Anthropic base URL), and
+ * the app joins the protocol path onto the configured base path.
+ */
+export const FAKE_PROVIDER_BASE_URL = `${FAKE_PROVIDER_ORIGIN}/v1`;
+
 /** Fake key kept in the encrypted vault across a reload. */
 export const SAVED_PROVIDER_SECRET = 'fake-saved-provider-secret';
 
@@ -110,7 +117,7 @@ export async function createE2eProvider(page: Page, input: ProviderInput): Promi
   await page.getByRole('button', { name: 'New provider' }).click();
   await page.locator('#provider-id').fill(input.id);
   await page.locator('#provider-name').fill(input.name);
-  await page.locator('#provider-endpoint').fill(input.endpoint ?? FAKE_PROVIDER_ORIGIN);
+  await page.locator('#provider-endpoint').fill(input.endpoint ?? FAKE_PROVIDER_BASE_URL);
   if (input.secret !== undefined) {
     await page
       .locator(
@@ -143,11 +150,7 @@ export async function createE2eModel(page: Page, input: ModelInput): Promise<voi
 }
 
 export async function selectE2eProvider(page: Page, name: string): Promise<void> {
-  await page
-    .locator('.list-item-button')
-    .filter({ hasText: name })
-    .first()
-    .click();
+  await page.locator('.list-item-button').filter({ hasText: name }).first().click();
   await expect(page.locator('#provider-name')).toHaveValue(name);
 }
 

@@ -48,6 +48,8 @@ import type {
   AppendMessageInput,
   CreateSessionInput,
   DeleteSessionInput,
+  MemoryRef,
+  MemoryRepository,
   ProviderCatalogRepository,
   ProviderSecretRepository,
   RenameSessionInput,
@@ -56,6 +58,7 @@ import type {
   SessionRepository,
   SessionRevisionInput,
   SetSessionArchivedInput,
+  StoredMemory,
   StoredProviderCatalog,
   StoredProviderSecret,
   StoredSession,
@@ -73,6 +76,7 @@ import {
 import { encodeUtf8 } from '../vault/envelope.js';
 import {
   compareSessionIndexEntries,
+  MEMORY_RECORD_KIND,
   PROVIDER_CATALOG_RECORD_KIND,
   PROVIDER_CATALOG_SCOPE,
   PROVIDER_SECRET_RECORD_KIND,
@@ -185,6 +189,11 @@ interface SessionRecord extends EncryptedFields {
   readonly session_id: string;
 }
 
+interface MemoryRecord extends EncryptedFields {
+  readonly workspace_id: string;
+  readonly memory_id: string;
+}
+
 interface ProviderCatalogRecord extends EncryptedFields {
   readonly scope: string;
 }
@@ -272,6 +281,11 @@ function decodeUtf8(bytes: Uint8Array): string {
 /** AAD id binding a session record to exactly one workspace. */
 function sessionRecordId(workspaceId: string, sessionId: string): string {
   return `${workspaceId}/${sessionId}`;
+}
+
+/** AAD id binding a memory record to one workspace and one global memory id. */
+function memoryRecordId(workspaceId: string, memoryId: string): string {
+  return `${workspaceId}/${memoryId}`;
 }
 
 function isVersionError(error: unknown): boolean {
@@ -381,7 +395,7 @@ function applyUpgrade(
  * workspace record (the index) and the session record (the payload) in one
  * transaction.
  */
-export class IndexedDbStore implements WorkspaceRepository, SessionRepository {
+export class IndexedDbStore implements WorkspaceRepository, SessionRepository, MemoryRepository {
   private readonly factory: IdbFactoryLike;
   private readonly name: string;
   private readonly vault: Vault;
@@ -817,6 +831,158 @@ export class IndexedDbStore implements WorkspaceRepository, SessionRepository {
   }
 
   // -------------------------------------------------------------------------
+  // Memory
+  // -------------------------------------------------------------------------
+
+  async createMemory(input: {
+    workspaceId: string;
+    memoryId: string;
+    document: string;
+  }): Promise<StoredMemory> {
+    const revision = 1;
+    // Crypto runs before the transaction: awaiting it inside would let the
+    // transaction auto-commit.
+    const sealed = await this.seal(
+      MEMORY_RECORD_KIND,
+      memoryRecordId(input.workspaceId, input.memoryId),
+      revision,
+      input.document,
+    );
+
+    await this.readWrite(['workspaces', 'memory'], async (transaction) => {
+      // Existence only: the workspace document is never decrypted here.
+      const workspace = asWorkspaceRecord(
+        await requestResult(transaction.objectStore('workspaces').get(input.workspaceId)),
+      );
+      if (workspace === undefined) {
+        throw new NotFound('workspace');
+      }
+      const memory = transaction.objectStore('memory');
+      // `memory_id` is the sole primary key: the namespace is global, so a
+      // duplicate in ANY workspace is a Conflict, never an overwrite.
+      const existing = asMemoryRecord(await requestResult(memory.get(input.memoryId)));
+      if (existing !== undefined) {
+        throw new Conflict(undefined, existing.revision);
+      }
+      await requestResult(
+        memory.put({
+          memory_id: input.memoryId,
+          workspace_id: input.workspaceId,
+          ...sealed,
+        }),
+      );
+    });
+
+    return {
+      ref: { workspaceId: input.workspaceId, memoryId: input.memoryId, revision },
+      document: input.document,
+    };
+  }
+
+  async getMemory(ref: MemoryRef): Promise<StoredMemory> {
+    const row = await this.readMemoryRecord(ref.memoryId);
+    // The primary key is the memory id; a ref naming another workspace is the
+    // same as a missing row, exactly like the SQLite workspace+id filter.
+    if (row === undefined || row.workspace_id !== ref.workspaceId) {
+      throw new NotFound('memory');
+    }
+    // The AAD comes from the stored revision, so a stale ref is a Conflict
+    // instead of a misleading authentication failure.
+    if (row.revision !== ref.revision) {
+      throw new Conflict(ref.revision, row.revision);
+    }
+    const document = await this.openRecord(
+      MEMORY_RECORD_KIND,
+      memoryRecordId(row.workspace_id, row.memory_id),
+      row,
+    );
+    return {
+      ref: { workspaceId: row.workspace_id, memoryId: row.memory_id, revision: row.revision },
+      document,
+    };
+  }
+
+  async listMemoryRefs(workspaceId?: string): Promise<readonly MemoryRef[]> {
+    const rows = await this.readOnly(['memory'], async (transaction) =>
+      asMemoryRecords(await requestResult(transaction.objectStore('memory').getAll())),
+    );
+    return rows
+      .filter((row) => workspaceId === undefined || row.workspace_id === workspaceId)
+      .sort((left, right) => {
+        if (left.workspace_id !== right.workspace_id) {
+          return left.workspace_id < right.workspace_id ? -1 : 1;
+        }
+        if (left.memory_id === right.memory_id) {
+          return 0;
+        }
+        return left.memory_id < right.memory_id ? -1 : 1;
+      })
+      .map((row) => ({
+        workspaceId: row.workspace_id,
+        memoryId: row.memory_id,
+        revision: row.revision,
+      }));
+  }
+
+  async updateMemory(input: {
+    ref: MemoryRef;
+    expectedRevision: number;
+    document: string;
+  }): Promise<StoredMemory> {
+    const current = await this.readMemoryRecord(input.ref.memoryId);
+    if (current === undefined || current.workspace_id !== input.ref.workspaceId) {
+      throw new NotFound('memory');
+    }
+    if (current.revision !== input.expectedRevision) {
+      throw new Conflict(input.expectedRevision, current.revision);
+    }
+    const revision = current.revision + 1;
+    const sealed = await this.seal(
+      MEMORY_RECORD_KIND,
+      memoryRecordId(input.ref.workspaceId, input.ref.memoryId),
+      revision,
+      input.document,
+    );
+
+    await this.readWrite(['memory'], async (transaction) => {
+      const memory = transaction.objectStore('memory');
+      const row = asMemoryRecord(await requestResult(memory.get(input.ref.memoryId)));
+      if (row === undefined || row.workspace_id !== input.ref.workspaceId) {
+        throw new NotFound('memory');
+      }
+      if (row.revision !== input.expectedRevision) {
+        throw new Conflict(input.expectedRevision, row.revision);
+      }
+      await requestResult(
+        memory.put({
+          memory_id: input.ref.memoryId,
+          workspace_id: input.ref.workspaceId,
+          ...sealed,
+        }),
+      );
+    });
+
+    return {
+      ref: { workspaceId: input.ref.workspaceId, memoryId: input.ref.memoryId, revision },
+      document: input.document,
+    };
+  }
+
+  async deleteMemory(ref: MemoryRef, expectedRevision: number): Promise<void> {
+    await this.readWrite(['memory'], async (transaction) => {
+      const memory = transaction.objectStore('memory');
+      const row = asMemoryRecord(await requestResult(memory.get(ref.memoryId)));
+      if (row === undefined || row.workspace_id !== ref.workspaceId) {
+        throw new NotFound('memory');
+      }
+      if (row.revision !== expectedRevision) {
+        throw new Conflict(expectedRevision, row.revision);
+      }
+      await requestResult(memory.delete(ref.memoryId));
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // Provider catalog and secrets
   // -------------------------------------------------------------------------
 
@@ -1058,6 +1224,12 @@ export class IndexedDbStore implements WorkspaceRepository, SessionRepository {
     );
   }
 
+  private async readMemoryRecord(memoryId: string): Promise<MemoryRecord | undefined> {
+    return this.readOnly(['memory'], async (transaction) =>
+      asMemoryRecord(await requestResult(transaction.objectStore('memory').get(memoryId))),
+    );
+  }
+
   private async readIndex(workspaceId: string): Promise<SessionIndexEntry[]> {
     const snapshot = await this.readWorkspaceSnapshot(workspaceId);
     return [...snapshot.document.sessionIndex];
@@ -1242,6 +1414,17 @@ function asSessionRecord(value: unknown): SessionRecord | undefined {
     return undefined;
   }
   return value as SessionRecord;
+}
+
+function asMemoryRecord(value: unknown): MemoryRecord | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  return value as MemoryRecord;
+}
+
+function asMemoryRecords(value: unknown): MemoryRecord[] {
+  return value as MemoryRecord[];
 }
 
 function asProviderCatalogRecord(value: unknown): ProviderCatalogRecord | undefined {

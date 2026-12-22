@@ -225,6 +225,62 @@ export interface SessionRepository {
 }
 
 // ---------------------------------------------------------------------------
+// Memory
+// ---------------------------------------------------------------------------
+
+/** Opaque identity of one stored memory record, including its revision. */
+export interface MemoryRef {
+  readonly workspaceId: string;
+  readonly memoryId: string;
+  readonly revision: number;
+}
+
+export interface StoredMemory {
+  readonly ref: MemoryRef;
+  /**
+   * Opaque encoded text. The core memory codec owns its shape; storage never
+   * parses, interprets or re-encodes it.
+   */
+  readonly document: string;
+}
+
+/**
+ * Encrypted memory records.
+ *
+ * Only ciphertext plus the pre-existing columns (`memory_id`, `workspace_id`,
+ * nonce/ciphertext/tag and the optimistic revision) are stored: there is no
+ * plaintext title, scope, tag or body column, and `listMemoryRefs` returns no
+ * title, scope or body. A record's AAD binds `${workspaceId}/${memoryId}` and
+ * its stored revision, so a ciphertext moved to another workspace, id or
+ * revision cannot authenticate.
+ *
+ * `memory_id` is the sole primary key, so ids share one namespace across every
+ * workspace. `createMemory` is therefore fail-closed: a duplicate id in *any*
+ * workspace is a `Conflict` and never overwrites the existing record.
+ *
+ * `getMemory` reads by workspace and memory id and builds the AAD from the
+ * *stored* revision: a stale `ref.revision` is a `Conflict(ref.revision,
+ * stored.revision)` (never an authentication error), and a missing row is
+ * `NotFound('memory')`. `updateMemory`/`deleteMemory` are optimistic and fail
+ * with `Conflict` instead of overwriting a newer write.
+ */
+export interface MemoryRepository {
+  createMemory(input: {
+    workspaceId: string;
+    memoryId: string;
+    document: string;
+  }): Promise<StoredMemory>;
+  getMemory(ref: MemoryRef): Promise<StoredMemory>;
+  listMemoryRefs(workspaceId?: string): Promise<readonly MemoryRef[]>;
+  updateMemory(input: {
+    ref: MemoryRef;
+    expectedRevision: number;
+    document: string;
+  }): Promise<StoredMemory>;
+  deleteMemory(ref: MemoryRef, expectedRevision: number): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
 // Providers and secrets
 // ---------------------------------------------------------------------------
 

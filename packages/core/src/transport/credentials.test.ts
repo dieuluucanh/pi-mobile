@@ -180,10 +180,7 @@ describe('resolveProviderCredentials', () => {
       provider({ credentials: { api_key: REF_A } }),
     ];
     for (const document of cases) {
-      const result = await resolveProviderCredentials(
-        document,
-        sourceOf(asciiBytes(FAKE_SECRET)),
-      );
+      const result = await resolveProviderCredentials(document, sourceOf(asciiBytes(FAKE_SECRET)));
       expect(result.ok).toBe(true);
     }
   });

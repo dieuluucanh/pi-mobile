@@ -228,8 +228,7 @@ export function ProviderForm({
     providerEditing === null || selectedModelId === null
       ? null
       : (modelById(catalog, providerEditing.id, selectedModelId) ?? null);
-  const providerModels =
-    providerEditing === null ? [] : modelsOf(catalog, providerEditing.id);
+  const providerModels = providerEditing === null ? [] : modelsOf(catalog, providerEditing.id);
 
   const formEndpoint =
     providerForm.baseUrl.trim().length === 0

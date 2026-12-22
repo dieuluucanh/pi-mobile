@@ -318,11 +318,7 @@ export async function runTransportPipeline<Handle = unknown>(
     }
 
     // 4. Status and redirect check, before any body byte is read.
-    if (
-      !Number.isInteger(response.status) ||
-      response.status < 100 ||
-      response.status > 599
-    ) {
+    if (!Number.isInteger(response.status) || response.status < 100 || response.status > 599) {
       emitError(createTransportError('Network'));
       return;
     }

@@ -8,7 +8,12 @@ import {
 } from '../session/payload.js';
 import type { TransportError } from '../transport/errors.js';
 import type { TurnPersistence, TurnResult } from '../transport/turn.js';
-import type { ConfigCatalog, ModelDocument, ProviderDocument, WorkspaceDocument } from '../contracts/index.js';
+import type {
+  ConfigCatalog,
+  ModelDocument,
+  ProviderDocument,
+  WorkspaceDocument,
+} from '../contracts/index.js';
 import {
   canSend,
   canStop,
@@ -306,8 +311,14 @@ describe('transport error mapping', () => {
     const errors: TransportError[] = [
       { code: 'EndpointDenied', message: 'The endpoint is not allowed.' },
       { code: 'PeerUnverifiable', message: 'The peer could not be verified on this platform.' },
-      { code: 'RedirectRefused', message: 'The provider redirected the request; redirects are refused.' },
-      { code: 'MixedContent', message: 'A secure page cannot send a request to a plaintext endpoint.' },
+      {
+        code: 'RedirectRefused',
+        message: 'The provider redirected the request; redirects are refused.',
+      },
+      {
+        code: 'MixedContent',
+        message: 'A secure page cannot send a request to a plaintext endpoint.',
+      },
       { code: 'PlatformBlocked', message: 'The platform blocked the connection.' },
       { code: 'Timeout', message: 'The request timed out.' },
       { code: 'Aborted', message: 'The request was aborted.' },

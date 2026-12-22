@@ -75,7 +75,9 @@ export interface TransportPolicyRequest {
   readonly provider: ProviderDocument;
 }
 
-function refusal(code: 'EndpointDenied' | 'MixedContent' | 'RedirectRefused'): TransportPolicyRefusal {
+function refusal(
+  code: 'EndpointDenied' | 'MixedContent' | 'RedirectRefused',
+): TransportPolicyRefusal {
   return { ok: false, error: createTransportError(code) };
 }
 
@@ -91,9 +93,7 @@ function isHttpsOrigin(origin: string): boolean {
  * that record; combining one record's URL or consent with another's
  * classification is refused.
  */
-export function authorizeTransportRequest(
-  input: TransportPolicyRequest,
-): TransportPolicyResult {
+export function authorizeTransportRequest(input: TransportPolicyRequest): TransportPolicyResult {
   const { classification, requestUrl, provider } = input;
 
   // 1. F0 must have allowed the endpoint, with a canonical origin.
