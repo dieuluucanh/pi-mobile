@@ -9,18 +9,34 @@
 
 export const tokens = {
   color: {
-    background: '#0d1117',
-    surface: '#161b22',
-    surfaceRaised: '#1f2630',
-    border: '#30363d',
-    text: '#e6edf3',
-    textMuted: '#9aa4b2',
-    accent: '#7aa2f7',
-    accentText: '#0d1117',
-    danger: '#f7768e',
-    dangerSurface: '#3a1d24',
-    success: '#9ece6a',
-    focus: '#7aa2f7',
+    light: {
+      background: '#ffffff',
+      surface: '#f6f8fa',
+      surfaceRaised: '#eef2f6',
+      border: '#6e7781',
+      text: '#1f2328',
+      textMuted: '#59636e',
+      accent: '#0757b6',
+      accentText: '#ffffff',
+      danger: '#a40e26',
+      dangerSurface: '#fff1f0',
+      success: '#146c2e',
+      focus: '#0757b6',
+    },
+    dark: {
+      background: '#0d1117',
+      surface: '#161b22',
+      surfaceRaised: '#1f2630',
+      border: '#6e7681',
+      text: '#e6edf3',
+      textMuted: '#9aa4b2',
+      accent: '#7aa2f7',
+      accentText: '#0d1117',
+      danger: '#f7768e',
+      dangerSurface: '#3a1d24',
+      success: '#9ece6a',
+      focus: '#7aa2f7',
+    },
   },
   space: {
     xs: '4px',
@@ -57,24 +73,27 @@ export const tokens = {
 
 export type AppTokens = typeof tokens;
 
-/** A record of CSS custom properties, spread onto the app root. */
+export type ColorScheme = 'light' | 'dark';
+
+/** A record of CSS custom properties, spread onto the document root. */
 export type TokenVariables = Record<`--${string}`, string>;
 
-/** Map the token source to the CSS custom properties `styles.css` reads. */
-export function tokenVariables(): TokenVariables {
+/** Map the selected palette and shared tokens to the properties `styles.css` reads. */
+export function tokenVariables(scheme: ColorScheme): TokenVariables {
+  const color = tokens.color[scheme];
   return {
-    '--color-bg': tokens.color.background,
-    '--color-surface': tokens.color.surface,
-    '--color-surface-raised': tokens.color.surfaceRaised,
-    '--color-border': tokens.color.border,
-    '--color-text': tokens.color.text,
-    '--color-text-muted': tokens.color.textMuted,
-    '--color-accent': tokens.color.accent,
-    '--color-accent-text': tokens.color.accentText,
-    '--color-danger': tokens.color.danger,
-    '--color-danger-surface': tokens.color.dangerSurface,
-    '--color-success': tokens.color.success,
-    '--color-focus': tokens.color.focus,
+    '--color-bg': color.background,
+    '--color-surface': color.surface,
+    '--color-surface-raised': color.surfaceRaised,
+    '--color-border': color.border,
+    '--color-text': color.text,
+    '--color-text-muted': color.textMuted,
+    '--color-accent': color.accent,
+    '--color-accent-text': color.accentText,
+    '--color-danger': color.danger,
+    '--color-danger-surface': color.dangerSurface,
+    '--color-success': color.success,
+    '--color-focus': color.focus,
     '--space-xs': tokens.space.xs,
     '--space-sm': tokens.space.sm,
     '--space-md': tokens.space.md,

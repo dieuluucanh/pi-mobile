@@ -6,7 +6,7 @@
  * and the chat scaffold. It owns no persistence logic: every read and write
  * goes through the ports composed in `lib/storage.ts`.
  */
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { t, type MessageKey, type WorkspaceDocument } from '@pi-mobile/core';
 import type { StoredWorkspace, VaultState } from '@pi-mobile/storage';
 
@@ -18,7 +18,6 @@ import { MemoryScreen } from './screens/MemoryScreen.js';
 import { ProvidersScreen } from './screens/ProvidersScreen.js';
 import { VaultScreen } from './screens/VaultScreen.js';
 import { WorkspaceScreen } from './screens/WorkspaceScreen.js';
-import { tokenVariables } from './tokens.js';
 import './styles.css';
 
 export function App() {
@@ -293,7 +292,7 @@ export function App() {
   }
 
   return (
-    <div className="app" style={tokenVariables() as CSSProperties}>
+    <div className="app">
       <header className="app-header">
         <h1 className="app-title">Pi-Mobile</h1>
         {vaultState === 'unlocked' ? (

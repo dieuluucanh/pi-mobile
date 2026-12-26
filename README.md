@@ -167,6 +167,35 @@ Notes:
   canonical manifest.
 - Hosted CI is **not run**. Never report a local command as a hosted-CI, device or Pages result.
 
+## Running the apps
+
+The workspace packages (`@pi-mobile/core`, `@pi-mobile/storage`) resolve through their built `dist`
+entries, so a dev server needs them built first. These root scripts do that (`core`, then
+`storage`):
+
+```bash
+# Web (Vite) -> http://localhost:5173
+corepack pnpm dev:web
+
+# Mobile (Expo) -> Expo Go, Android or iOS
+corepack pnpm dev:mobile
+```
+
+Notes:
+
+- Running `vite` or `expo start` directly without `build:packages` fails with
+  `Failed to resolve entry for package "@pi-mobile/storage"`; use the root scripts (or run
+  `corepack pnpm build:packages` first).
+- **Web vault:** the first launch creates a passphrase (12+ code points, never stored). Keep it:
+  losing it makes the encrypted data unrecoverable. Data lives in this browser's IndexedDB, and
+  closing the tab locks the vault.
+- **Mobile vault:** the key is kept in SecureStore, so there is no passphrase. In Expo Go press `a`
+  (Android) or `i` (iOS). The mobile app targets native only; `w` (web) is not supported because
+  `expo-sqlite`'s web worker needs a WASM asset this Metro configuration does not serve.
+- **Provider setup:** add a provider (HTTPS endpoint, or loopback; LAN HTTP only with explicit
+  consent), its API key (session-only or saved encrypted) and at least one model before chatting.
+- Attachments, import/export, search UI, PWA install and app lock do not exist yet (F4-F6).
+
 ## Reproducible evidence
 
 A result is evidence only when someone else can repeat it from the same tree:

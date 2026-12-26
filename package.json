@@ -10,6 +10,9 @@
   },
   "scripts": {
     "clean": "node tooling/clean.mjs",
+    "build:packages": "corepack pnpm --filter @pi-mobile/core run build && corepack pnpm --filter @pi-mobile/storage run build",
+    "dev:web": "corepack pnpm run build:packages && corepack pnpm --filter @pi-mobile/web dev",
+    "dev:mobile": "corepack pnpm run build:packages && corepack pnpm --filter @pi-mobile/mobile start",
     "build": "node tooling/clean.mjs && tsc -p packages/core/tsconfig.build.json && tsc -p packages/storage/tsconfig.build.json && corepack pnpm --filter @pi-mobile/web run build && node tooling/check-dist.mjs",
     "lint": "node tooling/clean.mjs && tsc -p packages/core/tsconfig.build.json && eslint .",
     "typecheck": "node tooling/clean.mjs && tsc -p packages/core/tsconfig.build.json && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/core/tsconfig.test.json --noEmit && tsc -p packages/storage/tsconfig.build.json && tsc -p packages/storage/tsconfig.json --noEmit && tsc -p packages/storage/tsconfig.test.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit && tsc -p apps/mobile/tsconfig.json --noEmit",
