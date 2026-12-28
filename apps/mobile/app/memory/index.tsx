@@ -14,16 +14,18 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
-import { StyleSheet, Switch, View } from 'react-native';
+import { Share, StyleSheet, Switch, View } from 'react-native';
 import {
   decodeMemoryDocument,
   encodeMemoryDocument,
+  exportMemoryMarkdown,
   memoryDocumentSource,
   parseMemoryDocument,
   rememberMemory,
   scanMemoryRecords,
   t,
   type MemoryAccess,
+  type MemoryMarkdownExport,
   type MemoryRecordDocument,
   type MemoryScanResult,
   type MemoryScope,
@@ -49,9 +51,10 @@ import {
   Screen,
   SecondaryButton,
   useAccessibilityFocus,
+  usePaletteStyles,
 } from '../../components/Ui';
 import { createId, currentTimestamp } from '../../lib/storage';
-import { tokens } from '../../tokens';
+import { tokens, type Palette } from '../../tokens';
 
 interface OpenRecord {
   readonly ref: MemoryRef;
@@ -151,6 +154,7 @@ function matchesSearch(summary: MemorySummary, query: string): boolean {
 }
 
 export default function MemoryScreen() {
+  const styles = usePaletteStyles(buildStyles);
   const params = useLocalSearchParams<{ workspaceId?: string | string[] }>();
   const workspaceId = firstParam(params.workspaceId);
   const { storage, vaultState } = useStorageContext();
@@ -171,6 +175,7 @@ export default function MemoryScreen() {
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createDraft, setCreateDraft] = useState<CreateDraft>(EMPTY_CREATE_DRAFT);
+  const [exportPreview, setExportPreview] = useState<MemoryMarkdownExport | null>(null);
   const headingRef = useAccessibilityFocus<View>(
     `memory:${workspaceId ?? 'none'}:${errorKey ?? 'ok'}`,
   );
@@ -266,6 +271,7 @@ export default function MemoryScreen() {
         setOpened(record);
         setEditing(false);
         setConfirmDelete(null);
+        setExportPreview(null);
       }
     } catch (error) {
       setErrorKey(mobileErrorMessageKey(error));
@@ -518,10 +524,13 @@ export default function MemoryScreen() {
           ) : null}
 
           {scan?.truncated === true ? <BodyText muted>{t('memory.truncated')}</BodyText> : null}
+          <BodyText muted>{t('memory.snapshotScope')}</BodyText>
+          <BodyText muted>{t('memory.retentionHint')}</BodyText>
 
           {confirmDeleteAll ? (
             <View style={styles.fieldGroup}>
               <AlertText>{t('memory.deleteAllConfirm')}</AlertText>
+              <AlertText>{t('memory.snapshotDeleteWarning')}</AlertText>
               <BodyText muted>
                 {t('memory.scope.workspace')}: {String(unpinnedWorkspace)} ·{' '}
                 {t('memory.scope.global')}: {String(unpinnedGlobal)}
@@ -654,6 +663,7 @@ export default function MemoryScreen() {
                     {confirmDelete === key ? (
                       <View style={styles.row} accessibilityLabel={t('memory.delete')}>
                         <BodyText muted>{t('memory.deleteConfirm')}</BodyText>
+                        <BodyText muted>{t('memory.snapshotDeleteWarning')}</BodyText>
                         <DangerButton
                           label={t('common.confirm')}
                           busy={busy}
@@ -748,7 +758,36 @@ export default function MemoryScreen() {
                               disabled={busy}
                               onPress={startEdit}
                             />
+                            <SecondaryButton
+                              label={t('memory.previewExport')}
+                              disabled={busy}
+                              onPress={() => {
+                                try {
+                                  setExportPreview(exportMemoryMarkdown(opened.document));
+                                  setErrorKey(null);
+                                } catch {
+                                  setErrorKey('memory.exportFailed');
+                                }
+                              }}
+                            />
                           </View>
+                          {exportPreview !== null ? (
+                            <View style={styles.fieldGroup}>
+                              <BodyText>{exportPreview.text}</BodyText>
+                              <PrimaryButton
+                                label={t('memory.exportMarkdown')}
+                                disabled={busy}
+                                onPress={() => {
+                                  void Share.share({
+                                    message: exportPreview.text,
+                                    title: exportPreview.filename,
+                                  }).catch(() => {
+                                    setErrorKey('memory.exportFailed');
+                                  });
+                                }}
+                              />
+                            </View>
+                          ) : null}
                         </>
                       )}
                     </View>
@@ -770,41 +809,42 @@ export default function MemoryScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: tokens.space.md,
-  },
-  row: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: tokens.space.sm,
-  },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: tokens.space.md,
-  },
-  inline: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: tokens.space.md,
-  },
-  fieldGroup: {
-    gap: tokens.space.sm,
-  },
-  listItem: {
-    gap: tokens.space.sm,
-    paddingVertical: tokens.space.sm,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: tokens.color.border,
-  },
-  selectedOption: {
-    borderColor: tokens.color.accent,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: tokens.space.md,
+    },
+    row: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: tokens.space.sm,
+    },
+    rowBetween: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: tokens.space.md,
+    },
+    inline: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: tokens.space.md,
+    },
+    fieldGroup: {
+      gap: tokens.space.sm,
+    },
+    listItem: {
+      gap: tokens.space.sm,
+      paddingVertical: tokens.space.sm,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: color.border,
+    },
+    selectedOption: {
+      borderColor: color.accent,
+    },
+  });

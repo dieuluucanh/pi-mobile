@@ -22,11 +22,13 @@ import {
   Screen,
   SecondaryButton,
   useAccessibilityFocus,
+  usePaletteStyles,
 } from '../../components/Ui';
 import { EMPTY_CATALOG, PROVIDER_PROTOCOL_LABELS, providerHasSecret } from '../../lib/providers';
-import { tokens } from '../../tokens';
+import { tokens, type Palette } from '../../tokens';
 
 export default function ProvidersIndexScreen() {
+  const styles = usePaletteStyles(buildStyles);
   const { storage, vaultState } = useStorageContext();
   const router = useRouter();
   const [catalog, setCatalog] = useState<ConfigCatalog>(EMPTY_CATALOG);
@@ -118,31 +120,32 @@ export default function ProvidersIndexScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: tokens.space.md,
-  },
-  list: {
-    gap: tokens.space.sm,
-  },
-  listItem: {
-    gap: 2,
-    padding: tokens.space.md,
-    borderRadius: tokens.radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: tokens.color.border,
-    backgroundColor: tokens.color.background,
-  },
-  listTitle: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeMd,
-    fontWeight: '600',
-  },
-  listMeta: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeSm,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: tokens.space.md,
+    },
+    list: {
+      gap: tokens.space.sm,
+    },
+    listItem: {
+      gap: 2,
+      padding: tokens.space.md,
+      borderRadius: tokens.radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: color.border,
+      backgroundColor: color.background,
+    },
+    listTitle: {
+      color: color.text,
+      fontSize: tokens.font.sizeMd,
+      fontWeight: '600',
+    },
+    listMeta: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeSm,
+    },
+  });

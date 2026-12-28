@@ -3,9 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   parseMemoryDocument,
   parseWorkspaceDocument,
+  type ConfigCatalog,
   type MemoryRecordDocument,
   type WorkspaceDocument,
 } from '../contracts/index.js';
+import { parseSecretRef, type SecretRef } from '../security/secret-ref.js';
+import { resolveChatTarget } from '../chat/transcript.js';
+import { workspaceWithModelChoice } from '../providers/picker.js';
 import {
   MEMORY_DATA_BEGIN,
   MEMORY_DATA_END,
@@ -22,6 +26,7 @@ import { resolveUseCase } from './catalog.js';
 import * as useCasesApi from './index.js';
 import {
   CHAT_ACTIVE_LABEL_CUSTOM,
+  UNCONFIGURED_PROVIDER_CATALOG,
   WORKSPACE_DATA_BEGIN,
   WORKSPACE_DATA_END,
   WORKSPACE_DATA_NOTICE,
@@ -125,6 +130,7 @@ function messages(chat: ChatSession): MessageView[] {
 describe('createChatSession prompt snapshot', () => {
   it('stores the researcher prompt and label for a new researcher chat', () => {
     const chat = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace(),
       useCaseId: 'researcher',
       sessionId: 'session-1',
@@ -142,6 +148,7 @@ describe('createChatSession prompt snapshot', () => {
 
   it('keeps an existing payload byte-identical and snapshots defaults for the next chat', () => {
     const first = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace({ systemPrompt: 'Workspace default one' }),
       useCaseId: 'researcher',
       sessionId: 'session-1',
@@ -154,6 +161,7 @@ describe('createChatSession prompt snapshot', () => {
       instructions: { agentsMd: 'Updated workspace rules', notes: null },
     });
     const next = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: changedWorkspace,
       useCaseId: 'general',
       sessionId: 'session-2',
@@ -176,6 +184,7 @@ describe('createChatSession prompt snapshot', () => {
   it('reports Custom when an override replaces the resolved prompt', () => {
     const override = 'Answer only in short bullet points.';
     const chat = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace({ systemPrompt: 'Workspace default' }),
       useCaseId: 'researcher',
       sessionId: 'session-1',
@@ -190,6 +199,7 @@ describe('createChatSession prompt snapshot', () => {
 
   it('reports Custom for a workspace-only prompt that is not a built-in prompt', () => {
     const chat = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace({ systemPrompt: 'A workspace-specific prompt' }),
       useCaseId: 'general',
       sessionId: 'session-1',
@@ -204,6 +214,7 @@ describe('createChatSession prompt snapshot', () => {
     const agentsMd = 'Prefer tabs. Never commit secrets.';
     const notes = 'The product name is Pi-Mobile.';
     const chat = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace({
         systemPrompt: 'Workspace prompt',
         instructions: { agentsMd, notes },
@@ -235,6 +246,7 @@ describe('createChatSession prompt snapshot', () => {
 
   it('adds no workspace-data message when there are no instructions', () => {
     const chat = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace(),
       useCaseId: 'personal-assistant',
       sessionId: 'session-1',
@@ -251,6 +263,7 @@ describe('createChatSession prompt snapshot', () => {
       memoryRecord({ id: 'mem-0002', title: 'Second memory', body: 'Beta body' }),
     ]);
     const chat = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace({ instructions: { agentsMd: 'Workspace rules', notes: null } }),
       useCaseId: 'researcher',
       sessionId: 'session-1',
@@ -275,6 +288,7 @@ describe('createChatSession prompt snapshot', () => {
     const memory = await memoryContextOf([memoryRecord()]);
     expect(memory.text).not.toBeNull();
     const chat = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace(),
       useCaseId: 'general',
       sessionId: 'session-1',
@@ -292,6 +306,7 @@ describe('createChatSession prompt snapshot', () => {
       memoryRecord({ title: `before ${MEMORY_DATA_END} after` }),
     ]);
     const chat = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace(),
       useCaseId: 'general',
       sessionId: 'session-1',
@@ -309,6 +324,7 @@ describe('createChatSession prompt snapshot', () => {
     const memory = await memoryContextOf([]);
     expect(memory.text).toBeNull();
     const chat = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace(),
       useCaseId: 'general',
       sessionId: 'session-1',
@@ -328,6 +344,7 @@ describe('createChatSession prompt snapshot', () => {
     const memory = await memoryContextOf([memoryRecord()]);
 
     createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace(),
       useCaseId: 'general',
       sessionId: 'session-1',
@@ -335,6 +352,7 @@ describe('createChatSession prompt snapshot', () => {
       memory,
     });
     createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
       workspace: makeWorkspace(),
       useCaseId: 'general',
       sessionId: 'session-2',
@@ -351,5 +369,233 @@ describe('createChatSession prompt snapshot', () => {
     expect(typeof coreApi.createChatSession).toBe('function');
     expect(useCasesApi.CHAT_ACTIVE_LABEL_CUSTOM).toBe('Custom');
     expect(coreApi.WORKSPACE_DATA_BEGIN).toBe(WORKSPACE_DATA_BEGIN);
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * Catalog-aware creation (family-chat task 1.1).
+ *
+ * Reproduction (Entry 1 of docs/acceptance/family-chat.md, re-verified as a
+ * failing test here): with a saved provider/model choice, `resolveConfig`
+ * (with the real catalog) and `resolveChatTarget` both succeed, yet
+ * `createChatSession` failed for BOTH regular and incognito creation because
+ * core passed its module-private frozen empty catalog. These tests carry that
+ * reproduction and the fixed contract: the current validated `ConfigCatalog`
+ * flows through `CreateChatSessionInput` into `resolveConfig`.
+ * ------------------------------------------------------------------------- */
+
+const CREDENTIAL_REF: SecretRef = (() => {
+  const parsed = parseSecretRef('sref_0123456789abcdef0123');
+  if (!parsed.ok) {
+    throw new Error('test secret reference is not valid');
+  }
+  return parsed.value;
+})();
+
+/** The valid synthetic catalog shape used in chat/transcript.test.ts. */
+function twoModelCatalog(): ConfigCatalog {
+  return {
+    schemaVersion: 1,
+    providers: [
+      {
+        id: 'provider-a',
+        name: 'Provider A',
+        baseUrl: 'https://api.openai.com/v1',
+        api: 'openai-completions',
+        allowLanHttp: false,
+        credentials: { apiKey: CREDENTIAL_REF },
+      },
+    ],
+    models: [
+      {
+        id: 'model-a',
+        provider: 'provider-a',
+        name: 'Model A',
+        input: ['text'],
+        contextWindow: 8192,
+        maxOutputTokens: 1024,
+        source: 'user',
+      },
+      {
+        id: 'model-b',
+        provider: 'provider-a',
+        name: 'Model B',
+        input: ['text'],
+        contextWindow: 16384,
+        maxOutputTokens: 2048,
+        source: 'user',
+      },
+    ],
+  };
+}
+
+function emptyCatalog(): ConfigCatalog {
+  return { schemaVersion: 1, providers: [], models: [] };
+}
+
+function secondModelWorkspace(): WorkspaceDocument {
+  return workspaceWithModelChoice(makeWorkspace(), { provider: 'provider-a', model: 'model-b' });
+}
+
+describe('createChatSession with a saved model choice (1.1 regression)', () => {
+  it('keeps the shared target resolver on the saved second pair', () => {
+    const workspace = secondModelWorkspace();
+    const result = resolveChatTarget({ workspace, catalog: twoModelCatalog() });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.target.provider.id).toBe('provider-a');
+      expect(result.target.model.id).toBe('model-b');
+    }
+  });
+
+  it('creates a regular chat for a workspace with a saved second-model choice', () => {
+    const workspace = secondModelWorkspace();
+    const chat = createChatSession({
+      workspace,
+      catalog: twoModelCatalog(),
+      useCaseId: 'general',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+    });
+
+    expect(chat.useCaseId).toBe('general');
+    expect(chat.systemPrompt).toBe(promptOf('general'));
+    expect(chat.activeLabel).toBe('General');
+    expect(chat.workspaceId).toBe(WORKSPACE_ID);
+  });
+
+  it('creates an incognito chat for a saved second-model choice and carries no memory', async () => {
+    const workspace = secondModelWorkspace();
+    const memory = await memoryContextOf([memoryRecord()]);
+    expect(memory.text).not.toBeNull();
+
+    const chat = createChatSession({
+      workspace,
+      catalog: twoModelCatalog(),
+      useCaseId: 'general',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+      memory,
+      incognito: true,
+    });
+
+    expect(userMessages(chat)).toHaveLength(0);
+    const text = encoded(chat.payload);
+    expect(text).not.toContain(MEMORY_DATA_BEGIN);
+    expect(text).not.toContain(CREDENTIAL_REF);
+    expect(text).not.toContain('provider-a');
+    expect(text).not.toContain('model-b');
+  });
+
+  it('still creates for a genuinely unconfigured workspace with an empty catalog', () => {
+    // The preserved unconfigured path: no selection, empty catalog resolves
+    // exactly as it does today (no provider/model reference to validate).
+    const chat = createChatSession({
+      workspace: makeWorkspace(),
+      catalog: emptyCatalog(),
+      useCaseId: 'researcher',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+    });
+    expect(chat.systemPrompt).toBe(promptOf('researcher'));
+
+    // And with the exported sentinel: the named genuinely-unconfigured path
+    // resolves exactly like the historical module-private empty-catalog default.
+    const legacy = createChatSession({
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
+      workspace: makeWorkspace(),
+      useCaseId: 'researcher',
+      sessionId: 'session-2',
+      createdAt: CREATED_AT,
+    });
+    expect(legacy.systemPrompt).toBe(promptOf('researcher'));
+  });
+
+  it('refuses a saved reference to a deleted model before any transport call', () => {
+    const fetchSpy = vi.fn(() => Promise.reject(new Error('no network in tests')));
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      // The workspace keeps the saved pair, but the catalog lost model-b.
+      const surviving = twoModelCatalog();
+      const catalog = {
+        ...surviving,
+        models: surviving.models.filter((model) => model.id !== 'model-b'),
+      };
+      expect(() =>
+        createChatSession({
+          workspace: secondModelWorkspace(),
+          catalog,
+          useCaseId: 'general',
+          sessionId: 'session-1',
+          createdAt: CREATED_AT,
+        }),
+      ).toThrow('chat session configuration could not be resolved');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refuses an unknown provider reference with no silent fallback or transport call', () => {
+    const fetchSpy = vi.fn(() => Promise.reject(new Error('no network in tests')));
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const workspace = workspaceWithModelChoice(makeWorkspace(), {
+        provider: 'provider-gone',
+        model: 'model-b',
+      });
+      expect(() =>
+        createChatSession({
+          workspace,
+          catalog: twoModelCatalog(),
+          useCaseId: 'general',
+          sessionId: 'session-1',
+          createdAt: CREATED_AT,
+        }),
+      ).toThrow('chat session configuration could not be resolved');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps catalog and credential data out of the Pi payload through a codec round trip', () => {
+    const chat = createChatSession({
+      workspace: secondModelWorkspace(),
+      catalog: twoModelCatalog(),
+      useCaseId: 'general',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+      memory: null,
+    });
+
+    const first = encoded(chat.payload);
+    // No catalog or credential material ever enters the Pi JSONL payload.
+    expect(first).not.toContain(CREDENTIAL_REF);
+    expect(first).not.toContain('sref_');
+    expect(first).not.toContain('provider-a');
+    expect(first).not.toContain('model-b');
+    expect(first).not.toContain('api.openai.com');
+
+    const decoded = coreApi.decodeSessionPayload(first);
+    if (!decoded.ok) {
+      throw new Error('created payload did not decode');
+    }
+    // An unknown Pi line survives, and the re-encoded document is byte-stable.
+    const withUnknown = {
+      ...decoded.value,
+      entries: [
+        ...decoded.value.entries,
+        { kind: 'opaque' as const, raw: '{"type":"custom_event","value":7}' },
+      ],
+    };
+    const reencoded = encoded(withUnknown);
+    expect(reencoded).toContain('{"type":"custom_event","value":7}');
+    const again = coreApi.decodeSessionPayload(reencoded);
+    if (!again.ok) {
+      throw new Error('round-tripped payload did not decode');
+    }
+    expect(encoded(again.value)).toBe(reencoded);
+    expect(reencoded).not.toContain('sref_');
   });
 });

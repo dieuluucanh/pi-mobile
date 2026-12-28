@@ -8,7 +8,8 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { BUILT_IN_USE_CASES, t, type MessageKey, type UseCaseId } from '@pi-mobile/core';
 
-import { tokens } from '../tokens';
+import { tokens, type Palette } from '../tokens';
+import { usePaletteStyles } from './Ui';
 
 const USE_CASE_LABEL_KEYS = {
   general: 'useCase.general',
@@ -23,6 +24,7 @@ export function mobileUseCaseLabel(id: UseCaseId): string {
 
 /** The visible chip naming the currently active use case. */
 export function ActiveUseCaseChip({ label }: { readonly label: string }) {
+  const styles = usePaletteStyles(buildStyles);
   return (
     <View style={styles.chip} accessibilityLabel={`${t('useCase.activeLabel')}: ${label}`}>
       <Text style={styles.chipText}>
@@ -40,6 +42,7 @@ export interface UseCaseSelectorProps {
 
 /** A row of selectable built-ins plus the active chip. */
 export function UseCaseSelector({ value, onChange, disabled = false }: UseCaseSelectorProps) {
+  const styles = usePaletteStyles(buildStyles);
   return (
     <View style={styles.stack}>
       <Text style={styles.label}>{t('useCase.selectLabel')}</Text>
@@ -70,52 +73,53 @@ export function UseCaseSelector({ value, onChange, disabled = false }: UseCaseSe
   );
 }
 
-const styles = StyleSheet.create({
-  stack: {
-    gap: tokens.space.sm,
-  },
-  label: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeSm,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-  },
-  row: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: tokens.space.sm,
-  },
-  option: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: tokens.space.md,
-    borderRadius: tokens.radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: tokens.color.border,
-    backgroundColor: tokens.color.surfaceRaised,
-  },
-  optionSelected: {
-    borderColor: tokens.color.accent,
-    backgroundColor: tokens.color.accent,
-  },
-  optionText: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeMd,
-  },
-  optionTextSelected: {
-    color: tokens.color.accentText,
-    fontWeight: '700',
-  },
-  chip: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: tokens.space.sm,
-    paddingVertical: tokens.space.xs,
-    borderRadius: tokens.radius.pill,
-    backgroundColor: tokens.color.surfaceRaised,
-  },
-  chipText: {
-    color: tokens.color.accent,
-    fontSize: tokens.font.sizeSm,
-    fontWeight: '600',
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    stack: {
+      gap: tokens.space.sm,
+    },
+    label: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeSm,
+      fontWeight: '600',
+      textTransform: 'uppercase',
+    },
+    row: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: tokens.space.sm,
+    },
+    option: {
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: tokens.space.md,
+      borderRadius: tokens.radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: color.border,
+      backgroundColor: color.surfaceRaised,
+    },
+    optionSelected: {
+      borderColor: color.accent,
+      backgroundColor: color.accent,
+    },
+    optionText: {
+      color: color.text,
+      fontSize: tokens.font.sizeMd,
+    },
+    optionTextSelected: {
+      color: color.accentText,
+      fontWeight: '700',
+    },
+    chip: {
+      alignSelf: 'flex-start',
+      paddingHorizontal: tokens.space.sm,
+      paddingVertical: tokens.space.xs,
+      borderRadius: tokens.radius.pill,
+      backgroundColor: color.surfaceRaised,
+    },
+    chipText: {
+      color: color.accent,
+      fontSize: tokens.font.sizeSm,
+      fontWeight: '600',
+    },
+  });

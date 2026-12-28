@@ -381,4 +381,6 @@ export interface SecretVault {
   issue(secret: Uint8Array): Promise<SecretRef>;
   read(ref: SecretRef): Promise<Uint8Array>;
   revoke(ref: SecretRef): Promise<void>;
+  /** Zeroize and remove every session-only slot during a manual lock. */
+  clear(): void;
 }

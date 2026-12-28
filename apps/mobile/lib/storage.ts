@@ -141,6 +141,8 @@ export interface MobileStorage {
   readonly secretSources: SecretSources;
   /** Platform transport ports and the canonical destination origin. */
   readonly transport: MobileTransport;
+  /** Clear session secrets and destroy the live vault key without deleting data. */
+  lock(): void;
   /** Close the database connection (idempotent at the driver). */
   close(): Promise<void>;
   /**
@@ -197,10 +199,15 @@ export async function createMobileStorage(
     store,
     secretSources,
     transport,
+    lock(): void {
+      secretSources.clearSession();
+      vault.lock();
+    },
     async close(): Promise<void> {
       await driver.close();
     },
     async resetEverything(): Promise<void> {
+      secretSources.clearSession();
       await vault.reset(VAULT_RESET_CONFIRMATION);
       await vault.load();
     },

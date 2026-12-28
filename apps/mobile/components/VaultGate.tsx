@@ -13,6 +13,9 @@ import { t, type MessageKey } from '@pi-mobile/core';
 import { isStorageError } from '@pi-mobile/storage';
 
 import { MOBILE_VAULT_KEY_HANDLE } from '../lib/storage';
+import { clearAllDrafts } from '../lib/draft-store';
+import { clearAllIncognitoSessions } from '../lib/incognito-store';
+import { clearAllReplyRecoveries } from '../lib/recovery-store';
 import { mobileErrorMessageKey } from './Errors';
 import { useStorageContext } from './StorageProvider';
 import {
@@ -76,6 +79,10 @@ export function VaultGate() {
       return;
     }
     void run(async () => {
+      // Nothing unsent or recovered survives a wipe of the vault and all data.
+      clearAllDrafts();
+      clearAllIncognitoSessions();
+      clearAllReplyRecoveries();
       await storage.resetEverything();
       setConfirmingReset(false);
     });

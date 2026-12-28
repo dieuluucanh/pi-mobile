@@ -1,29 +1,28 @@
 /**
- * Workspace form model and form.
+ * Workspace form (native).
  *
  * The form edits the workspace defaults stored inside the encrypted workspace
  * document: use case, thinking, memory scope, the memory request, the global
  * memory opt-in, system prompt and the AGENTS.md/notes workspace data.
- * `buildMobileWorkspaceDocument` validates the result through the shared
- * contract and preserves the parts of the document the form does not edit
- * (session index, trust, tools/preprocessing policy) on update.
+ * The form VALUE MODEL and the document builder/patch are the shared pure
+ * core operations (`workspaceDocumentFromForm`, `patchWorkspaceDocument` in
+ * `@pi-mobile/core`); this component only renders and collects values, so
+ * there is no second shell-local reconstruction that could drop fields an
+ * unrelated edit does not touch.
  */
 import { useState } from 'react';
 import { StyleSheet, Switch, View } from 'react-native';
 import {
   MEMORY_SCOPES,
-  parseWorkspaceDocument,
   THINKING_LEVELS,
-  USE_CASE_IDS,
   t,
   type MemoryScope,
   type MessageKey,
   type ThinkingLevel,
-  type UseCaseId,
-  type WorkspaceDocument,
+  type WorkspaceFormValues,
 } from '@pi-mobile/core';
 
-import { tokens } from '../tokens';
+import { tokens, type Palette } from '../tokens';
 import { UseCaseSelector } from './UseCaseChip';
 import {
   AlertText,
@@ -35,32 +34,8 @@ import {
   PrimaryButton,
   SecondaryButton,
   StatusText,
+  usePaletteStyles,
 } from './Ui';
-
-export interface MobileWorkspaceFormValues {
-  readonly name: string;
-  readonly useCaseId: UseCaseId;
-  readonly thinkingEnabled: boolean;
-  readonly thinkingLevel: ThinkingLevel;
-  readonly memoryScope: MemoryScope;
-  readonly allowGlobalMemory: boolean;
-  readonly systemPrompt: string;
-  readonly agentsMd: string;
-  readonly notes: string;
-}
-
-/** Defaults for a new workspace: general use case, thinking off, memory off. */
-export const DEFAULT_MOBILE_WORKSPACE_FORM: MobileWorkspaceFormValues = Object.freeze({
-  name: '',
-  useCaseId: 'general',
-  thinkingEnabled: false,
-  thinkingLevel: 'medium',
-  memoryScope: 'off',
-  allowGlobalMemory: false,
-  systemPrompt: '',
-  agentsMd: '',
-  notes: '',
-});
 
 const MEMORY_SCOPE_LABELS = {
   off: 'Off',
@@ -75,86 +50,14 @@ const THINKING_LEVEL_LABELS = {
   high: 'High',
 } satisfies Record<ThinkingLevel, string>;
 
-/** Whether a stored string names a built-in use case. */
-export function isKnownUseCase(value: string | null | undefined): value is UseCaseId {
-  return (
-    value !== undefined && value !== null && (USE_CASE_IDS as readonly string[]).includes(value)
-  );
-}
-
-/** Populate the form from a stored workspace document. */
-export function mobileWorkspaceFormValues(document: WorkspaceDocument): MobileWorkspaceFormValues {
-  return {
-    name: document.name,
-    useCaseId: isKnownUseCase(document.useCase) ? document.useCase : 'general',
-    thinkingEnabled: document.thinking?.enabled ?? false,
-    thinkingLevel: document.thinking?.level ?? 'medium',
-    memoryScope: document.memoryScope,
-    allowGlobalMemory: document.policy.allowGlobalMemory,
-    systemPrompt: document.systemPrompt ?? '',
-    agentsMd: document.instructions.agentsMd ?? '',
-    notes: document.instructions.notes ?? '',
-  };
-}
-
-function textOrNull(value: string): string | null {
-  return value.length > 0 ? value : null;
-}
-
-/**
- * Build a valid workspace document from the form.
- *
- * `base` is the currently stored document on update: its session index and
- * the metadata the form does not edit are carried over unchanged.
- */
-export function buildMobileWorkspaceDocument(input: {
-  readonly workspaceId: string;
-  readonly values: MobileWorkspaceFormValues;
-  readonly base?: WorkspaceDocument;
-}): WorkspaceDocument {
-  const { values, base } = input;
-  const candidate = {
-    schemaVersion: 1 as const,
-    workspace_id: input.workspaceId,
-    name: values.name.trim(),
-    icon: base?.icon ?? null,
-    source: base?.source ?? null,
-    useCase: values.useCaseId,
-    thinking: values.thinkingEnabled
-      ? { enabled: true, level: values.thinkingLevel }
-      : { enabled: false },
-    systemPrompt: values.systemPrompt,
-    instructions: {
-      agentsMd: textOrNull(values.agentsMd),
-      notes: textOrNull(values.notes),
-    },
-    // The selector writes the ceiling and the workspace's own request together;
-    // the ceiling stays the upper bound the access resolver enforces.
-    memoryScope: values.memoryScope,
-    memory: values.memoryScope,
-    sessionIndex: base?.sessionIndex ?? [],
-    trust: base?.trust ?? 'untrusted',
-    policy: {
-      allowGlobalMemory: values.allowGlobalMemory,
-      tools: base?.policy.tools ?? null,
-      preprocessing: base?.policy.preprocessing ?? null,
-    },
-  };
-  const parsed = parseWorkspaceDocument(candidate);
-  if (!parsed.ok) {
-    throw new Error('workspace form produced an invalid workspace document');
-  }
-  return parsed.value;
-}
-
 export interface WorkspaceFormProps {
   readonly heading: string;
-  readonly initialValues: MobileWorkspaceFormValues;
+  readonly initialValues: WorkspaceFormValues;
   readonly busy: boolean;
   readonly errorKey: MessageKey | null;
   readonly statusKey: MessageKey | null;
   readonly submitLabel: string;
-  readonly onSubmit: (values: MobileWorkspaceFormValues) => Promise<void>;
+  readonly onSubmit: (values: WorkspaceFormValues) => Promise<void>;
   readonly onCancel?: (() => void) | undefined;
 }
 
@@ -169,10 +72,11 @@ export function WorkspaceForm({
   onSubmit,
   onCancel,
 }: WorkspaceFormProps) {
-  const [form, setForm] = useState<MobileWorkspaceFormValues>(initialValues);
+  const styles = usePaletteStyles(buildStyles);
+  const [form, setForm] = useState<WorkspaceFormValues>(initialValues);
   const [nameMissing, setNameMissing] = useState(false);
 
-  function patch(values: Partial<MobileWorkspaceFormValues>): void {
+  function patch(values: Partial<WorkspaceFormValues>): void {
     setForm((current) => ({ ...current, ...values }));
   }
 
@@ -332,22 +236,23 @@ export function WorkspaceForm({
   );
 }
 
-const styles = StyleSheet.create({
-  row: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: tokens.space.sm,
-  },
-  inline: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: tokens.space.md,
-  },
-  fieldGroup: {
-    gap: tokens.space.xs,
-  },
-  selectedOption: {
-    borderColor: tokens.color.accent,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    row: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: tokens.space.sm,
+    },
+    inline: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: tokens.space.md,
+    },
+    fieldGroup: {
+      gap: tokens.space.xs,
+    },
+    selectedOption: {
+      borderColor: color.accent,
+    },
+  });

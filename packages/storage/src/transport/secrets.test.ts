@@ -351,6 +351,7 @@ describe('vault-backed secret sources', () => {
         throw new NotFound('secret');
       },
       revoke: async () => undefined,
+      clear: () => undefined,
     };
     const fallingBack = createSecretSources({
       session: notFoundSession,
@@ -365,6 +366,7 @@ describe('vault-backed secret sources', () => {
         throw new VaultLocked();
       },
       revoke: async () => undefined,
+      clear: () => undefined,
     };
     const refusing = createSecretSources({
       session: lockedSession,

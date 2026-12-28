@@ -14,3 +14,4 @@ export * from './secret-ref.js';
 export * from './credentials.js';
 export * from './redaction.js';
 export * from './export-scan.js';
+export * from './support-bundle.js';

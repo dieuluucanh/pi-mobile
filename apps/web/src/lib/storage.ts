@@ -168,6 +168,8 @@ export interface WebStorage {
   readonly secretSources: SecretSources;
   /** Platform transport ports and the canonical destination origin. */
   readonly transport: WebTransport;
+  /** Clear session secrets and destroy the live vault key without deleting data. */
+  lock(): void;
   /** Close the product database connection (idempotent). */
   close(): void;
   /**
@@ -218,10 +220,15 @@ export async function createWebStorage(): Promise<WebStorage> {
     vaultPersistence,
     secretSources,
     transport,
+    lock(): void {
+      secretSources.clearSession();
+      vault.lock();
+    },
     close(): void {
       store.close();
     },
     async resetEverything(): Promise<void> {
+      secretSources.clearSession();
       await vault.reset(VAULT_RESET_CONFIRMATION);
       store.close();
       await deleteDatabase(WEB_DATABASE_NAME);

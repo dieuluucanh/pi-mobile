@@ -9,17 +9,20 @@
  * file directly.
  */
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { MEMORY_SCOPES, THINKING_LEVELS, t, type MessageKey } from '@pi-mobile/core';
+import {
+  DEFAULT_WORKSPACE_FORM,
+  MEMORY_SCOPES,
+  THINKING_LEVELS,
+  isUseCaseId,
+  t,
+  workspaceFormValues,
+  type MessageKey,
+  type WorkspaceFormValues,
+} from '@pi-mobile/core';
 import type { StoredWorkspace } from '@pi-mobile/storage';
 
 import { UseCaseSelector } from '../components/UseCaseSelector.js';
 import { MEMORY_SCOPE_LABELS, THINKING_LEVEL_LABELS, useCaseLabel } from '../lib/labels.js';
-import {
-  DEFAULT_WORKSPACE_FORM,
-  isUseCaseId,
-  workspaceFormValues,
-  type WorkspaceFormValues,
-} from '../lib/workspace.js';
 
 export interface WorkspaceScreenProps {
   readonly workspaces: readonly StoredWorkspace[];

@@ -54,3 +54,8 @@ export function updateIncognitoSession(sessionId: string, payload: SessionPayloa
 export function discardIncognitoSession(sessionId: string): boolean {
   return sessions.delete(sessionId);
 }
+
+/** Drop every ephemeral payload during a manual lock or confirmed local wipe. */
+export function clearAllIncognitoSessions(): void {
+  sessions.clear();
+}

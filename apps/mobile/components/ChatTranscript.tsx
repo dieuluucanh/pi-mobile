@@ -17,7 +17,9 @@ import {
   type TranscriptMessage,
 } from '@pi-mobile/core';
 
-import { tokens } from '../tokens';
+import { tokens, type Palette } from '../tokens';
+import { Markdown } from './Markdown';
+import { usePaletteStyles } from './Ui';
 import { mobileUseCaseLabel } from './UseCaseChip';
 
 interface DecodedMessage {
@@ -87,6 +89,7 @@ export interface ChatTranscriptProps {
 
 /** The message log, announced politely as it grows. */
 export function ChatTranscript({ messages, streamingText, streaming }: ChatTranscriptProps) {
+  const styles = usePaletteStyles(buildStyles);
   if (messages.length === 0 && !streaming) {
     return <Text style={styles.muted}>{t('chat.empty')}</Text>;
   }
@@ -103,7 +106,11 @@ export function ChatTranscript({ messages, streamingText, streaming }: ChatTrans
             {mobileChatRoleLabel(entry.role)}
             {entry.partial ? ` · ${t('chat.partial')}` : ''}
           </Text>
-          <Text style={styles.text}>{entry.text}</Text>
+          {entry.role === 'assistant' ? (
+            <Markdown text={entry.text} />
+          ) : (
+            <Text style={styles.text}>{entry.text}</Text>
+          )}
         </View>
       ))}
       {streaming ? (
@@ -121,27 +128,28 @@ export function ChatTranscript({ messages, streamingText, streaming }: ChatTrans
   );
 }
 
-const styles = StyleSheet.create({
-  stack: {
-    gap: tokens.space.sm,
-  },
-  message: {
-    gap: tokens.space.xs,
-    padding: tokens.space.md,
-    borderRadius: tokens.radius.sm,
-    backgroundColor: tokens.color.surfaceRaised,
-  },
-  role: {
-    color: tokens.color.accent,
-    fontSize: tokens.font.sizeSm,
-    fontWeight: '700',
-  },
-  text: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeMd,
-  },
-  muted: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeMd,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    stack: {
+      gap: tokens.space.sm,
+    },
+    message: {
+      gap: tokens.space.xs,
+      padding: tokens.space.md,
+      borderRadius: tokens.radius.sm,
+      backgroundColor: color.surfaceRaised,
+    },
+    role: {
+      color: color.accent,
+      fontSize: tokens.font.sizeSm,
+      fontWeight: '700',
+    },
+    text: {
+      color: color.text,
+      fontSize: tokens.font.sizeMd,
+    },
+    muted: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeMd,
+    },
+  });

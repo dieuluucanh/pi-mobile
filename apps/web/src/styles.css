@@ -3,8 +3,12 @@
  *
  * Every color, space, radius, font and layout constant comes from the custom
  * properties emitted by `tokens.ts`; this file declares no palette of its own.
- * Focus is always visible, and the layout collapses to one column on narrow
- * viewports so the session list stays usable on a phone.
+ * Semantic layers: canvas (`--color-bg`), surface (panels/sheets), raised
+ * (controls, assistant bubbles), sunken (scrolling containers), and a subtle
+ * accent tint for hovered/selected rows — one restrained accent, no raw
+ * colors. Focus is always visible, disabled states swap to explicit readable
+ * disabled tokens (never opacity blending), and the layout collapses to one
+ * column on narrow viewports so the session list stays usable on a phone.
  */
 
 *,
@@ -49,6 +53,11 @@ textarea {
   outline-offset: 2px;
 }
 
+::selection {
+  background: var(--color-accent-subtle);
+  color: var(--color-text);
+}
+
 .app {
   display: flex;
   flex-direction: column;
@@ -88,7 +97,7 @@ textarea {
 .panel {
   background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   padding: var(--space-xl);
 }
 
@@ -159,6 +168,20 @@ textarea {
   padding: var(--space-sm) var(--space-md);
 }
 
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
+.input:disabled,
+.textarea:disabled,
+.select:disabled {
+  background: var(--color-surface);
+  border-color: var(--color-border-disabled);
+  color: var(--color-text-disabled);
+}
+
 .textarea {
   min-height: 88px;
   resize: vertical;
@@ -172,13 +195,21 @@ textarea {
   cursor: pointer;
 }
 
-.button:hover {
+.button:hover:not(:disabled) {
   border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
 }
 
+/*
+ * Disabled controls never blend with opacity: the explicit disabled tokens
+ * keep the label readable (measured ≥ 4.5:1) while the muted border and the
+ * not-allowed cursor mark the control as inert.
+ */
 .button:disabled {
   cursor: not-allowed;
-  opacity: 0.55;
+  background: var(--color-surface);
+  border-color: var(--color-border-disabled);
+  color: var(--color-text-disabled);
 }
 
 .button-primary {
@@ -188,10 +219,20 @@ textarea {
   font-weight: 600;
 }
 
+.button-primary:hover:not(:disabled) {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
 .button-danger {
   background: var(--color-danger-surface);
   border-color: var(--color-danger);
   color: var(--color-danger);
+}
+
+.button-danger:hover:not(:disabled) {
+  background: var(--color-danger-surface);
+  border-color: var(--color-danger);
 }
 
 .button-small {
@@ -204,8 +245,13 @@ textarea {
   border-color: transparent;
 }
 
-.button-ghost:hover {
+.button-ghost:hover:not(:disabled) {
   border-color: var(--color-border);
+  background: var(--color-accent-subtle);
+}
+
+.button-ghost:disabled {
+  background: transparent;
 }
 
 .chip {
@@ -290,12 +336,13 @@ textarea {
   gap: var(--space-sm);
   justify-content: space-between;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   padding: var(--space-sm) var(--space-md);
 }
 
 .list-item[data-active='true'] {
   border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
 }
 
 .list-item-button {
@@ -336,8 +383,8 @@ textarea {
   height: var(--session-list-height, 320px);
   overflow-y: auto;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-sunken);
   position: relative;
 }
 
@@ -358,8 +405,13 @@ textarea {
   background: var(--color-surface);
 }
 
-.session-row[data-active='true'] {
-  background: var(--color-surface-raised);
+.session-row:hover {
+  background: var(--color-accent-subtle);
+}
+
+.session-row[data-active='true'],
+.session-row[data-active='true']:hover {
+  background: var(--color-accent-subtle);
   box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
@@ -418,13 +470,13 @@ textarea {
   overflow-y: auto;
   padding: var(--space-sm);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-sunken);
   min-height: 240px;
 }
 
 .message {
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   padding: var(--space-sm) var(--space-md);
   max-width: 85%;
   white-space: pre-wrap;
@@ -465,7 +517,7 @@ textarea {
   overflow: auto;
   padding: var(--space-sm);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--color-surface);
   font-family: var(--font-mono);
   font-size: var(--font-size-sm);
@@ -510,7 +562,7 @@ textarea {
   overflow: auto;
   padding: var(--space-sm);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   font-family: var(--font-mono);
   font-size: var(--font-size-sm);
@@ -533,4 +585,282 @@ textarea {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Persistent chat shell (task 3.2)                                        */
+/* ---------------------------------------------------------------------- */
+
+.app-main {
+  position: relative;
+}
+
+/*
+ * Two panes while both fit (280 px rail + reading column); ONE pane below
+ * 1001 px, where the rail becomes a drawer. Long strings (destinations,
+ * code) wrap or scroll inside their own block, never sideways on the page.
+ */
+.chat-layout {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  gap: var(--space-lg);
+  align-items: start;
+}
+
+.chat-layout[data-rail='collapsed'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-layout[data-rail='collapsed'] .rail {
+  display: none;
+}
+
+.rail {
+  width: var(--rail-width);
+  position: sticky;
+  top: var(--space-lg);
+  max-height: calc(100vh - var(--space-xl) * 2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  padding: var(--space-lg);
+}
+
+.rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.rail-foot {
+  margin-top: var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--color-border);
+}
+
+.reading {
+  width: 100%;
+  max-width: var(--reading-width);
+  justify-self: center;
+  min-width: 0;
+}
+
+.drawer-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: color-mix(in srgb, var(--color-text) 35%, transparent);
+}
+
+@media (max-width: 1000px) {
+  .chat-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rail {
+    display: none;
+  }
+
+  .chat-layout[data-rail='drawer-open'] .rail {
+    display: flex;
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 40;
+    width: var(--rail-width);
+    max-width: 88vw;
+    max-height: none;
+    border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Dialog sheets                                                           */
+/* ---------------------------------------------------------------------- */
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: var(--space-lg);
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--color-text) 40%, transparent);
+}
+
+.sheet {
+  width: min(560px, 100%);
+  margin-top: var(--space-lg);
+  max-height: calc(100vh - var(--space-xl) * 2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sheet-wide {
+  width: min(860px, 100%);
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Transcript: safe Markdown and pinned following                          */
+/* ---------------------------------------------------------------------- */
+
+.transcript-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-height: 0;
+}
+
+/*
+ * The transcript scrolls INSIDE its box (bounded height) while the composer
+ * stays visible — that is what "follow only while pinned" operates on. The
+ * page itself does not scroll the conversation.
+ */
+.messages {
+  max-height: min(62vh, 640px);
+}
+
+.jump-latest {
+  align-self: center;
+}
+
+.notice,
+.status,
+.alert {
+  overflow-wrap: anywhere;
+}
+
+.markdown {
+  display: block;
+}
+
+.md-paragraph {
+  margin: 0 0 var(--space-xs);
+  white-space: pre-wrap;
+}
+
+.md-paragraph:last-child,
+.md-list:last-child {
+  margin-bottom: 0;
+}
+
+.markdown .md-heading {
+  margin: var(--space-sm) 0 var(--space-xs);
+  font-size: var(--font-size-lg);
+}
+
+.md-code {
+  font-family: var(--font-mono);
+  background: var(--color-surface-sunken);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-xs);
+  overflow-wrap: anywhere;
+}
+
+.md-link {
+  color: var(--color-accent);
+  overflow-wrap: anywhere;
+}
+
+.md-list {
+  margin: 0 0 var(--space-xs);
+  padding-left: var(--space-xl);
+}
+
+/* Fenced code scrolls INSIDE its block; the page never overflows. */
+.code-block {
+  position: relative;
+  margin: var(--space-xs) 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+
+.code-scroll {
+  margin: 0;
+  padding: var(--space-sm);
+  overflow: auto;
+  max-height: 320px;
+}
+
+.code-block code {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  white-space: pre;
+}
+
+.code-copy {
+  position: absolute;
+  top: var(--space-xs);
+  right: var(--space-xs);
+  z-index: 1;
+}
+
+/* Motion is restrained by default and removed under reduced motion. */
+.sheet,
+.sheet-backdrop,
+.rail,
+.drawer-scrim {
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet,
+  .sheet-backdrop,
+  .rail,
+  .drawer-scrim,
+  .jump-latest {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* Local chat search results (task 3.3). All colors are theme tokens. */
+.search-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.search-result-button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+}
+
+.search-result-title {
+  font-weight: 600;
+}
+
+.search-snippet {
+  overflow-wrap: anywhere;
+}
+
+.search-snippet mark {
+  background: var(--color-accent-subtle);
+  color: inherit;
 }

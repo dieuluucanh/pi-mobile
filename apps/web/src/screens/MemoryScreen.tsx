@@ -13,12 +13,14 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   decodeMemoryDocument,
   encodeMemoryDocument,
+  exportMemoryMarkdown,
   memoryDocumentSource,
   parseMemoryDocument,
   rememberMemory,
   scanMemoryRecords,
   t,
   type MemoryAccess,
+  type MemoryMarkdownExport,
   type MemoryRecordDocument,
   type MemoryScanResult,
   type MemoryScope,
@@ -148,6 +150,7 @@ export function MemoryScreen({ workspace, repository, onBack }: MemoryScreenProp
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createDraft, setCreateDraft] = useState<CreateDraft>(EMPTY_CREATE_DRAFT);
+  const [exportPreview, setExportPreview] = useState<MemoryMarkdownExport | null>(null);
 
   const refresh = useCallback((): void => {
     setRefreshToken((token) => token + 1);
@@ -209,6 +212,7 @@ export function MemoryScreen({ workspace, repository, onBack }: MemoryScreenProp
         setOpened(record);
         setEditing(false);
         setConfirmDelete(null);
+        setExportPreview(null);
       }
     } catch (error) {
       setErrorKey(errorMessageKey(error));
@@ -460,10 +464,13 @@ export function MemoryScreen({ workspace, repository, onBack }: MemoryScreenProp
         ) : null}
 
         {scan?.truncated === true ? <p className="notice">{t('memory.truncated')}</p> : null}
+        <p className="notice">{t('memory.snapshotScope')}</p>
+        <p className="notice">{t('memory.retentionHint')}</p>
 
         {confirmDeleteAll ? (
           <div className="stack" role="group" aria-label={t('memory.deleteAllUnpinned')}>
             <p className="alert">{t('memory.deleteAllConfirm')}</p>
+            <p className="alert">{t('memory.snapshotDeleteWarning')}</p>
             <p className="small muted">
               {t('memory.scope.workspace')}: {unpinnedWorkspace} · {t('memory.scope.global')}:{' '}
               {unpinnedGlobal}
@@ -622,6 +629,7 @@ export function MemoryScreen({ workspace, repository, onBack }: MemoryScreenProp
                       {confirmDelete === key ? (
                         <span className="row" role="group" aria-label={t('memory.delete')}>
                           <span className="small muted">{t('memory.deleteConfirm')}</span>
+                          <span className="small muted">{t('memory.snapshotDeleteWarning')}</span>
                           <button
                             className="button button-danger button-small"
                             type="button"
@@ -756,7 +764,34 @@ export function MemoryScreen({ workspace, repository, onBack }: MemoryScreenProp
                               >
                                 {t('memory.edit')}
                               </button>
+                              <button
+                                className="button button-small"
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  try {
+                                    setExportPreview(exportMemoryMarkdown(opened.document));
+                                    setErrorKey(null);
+                                  } catch {
+                                    setErrorKey('memory.exportFailed');
+                                  }
+                                }}
+                              >
+                                {t('memory.previewExport')}
+                              </button>
                             </div>
+                            {exportPreview !== null ? (
+                              <div className="stack memory-detail">
+                                <pre className="memory-body">{exportPreview.text}</pre>
+                                <a
+                                  className="button button-primary"
+                                  href={`data:text/markdown;charset=utf-8,${encodeURIComponent(exportPreview.text)}`}
+                                  download={exportPreview.filename}
+                                >
+                                  {t('memory.exportMarkdown')}
+                                </a>
+                              </div>
+                            ) : null}
                           </>
                         )}
                       </div>

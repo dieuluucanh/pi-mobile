@@ -5,24 +5,30 @@
  * `createChatSession`, encodes the Pi payload with the F0 codec and writes it
  * through the repository. No shell code writes a session file.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, Switch, View } from 'react-native';
 import {
   buildMemoryContext,
+  chatReadinessNoticeKey,
   createChatSession,
   encodeSessionPayload,
   memoryDocumentSource,
+  resolveChatReadiness,
   resolveMemoryAccess,
   scanMemoryRecords,
   t,
+  type ChatReadiness,
+  type ConfigCatalog,
   type MemoryContext,
   type MessageKey,
   type UseCaseId,
+  type WorkspaceDocument,
 } from '@pi-mobile/core';
 import type { StoredWorkspace } from '@pi-mobile/storage';
 
 import { SessionList } from '../../components/SessionList';
+import { SearchPanel } from '../../components/SearchPanel';
 import { mobileErrorMessageKey } from '../../components/Errors';
 import { useStorageContext } from '../../components/StorageProvider';
 import { UseCaseSelector } from '../../components/UseCaseChip';
@@ -38,6 +44,7 @@ import {
   useAccessibilityFocus,
 } from '../../components/Ui';
 import { createIncognitoSession } from '../../lib/incognito-store';
+import { EMPTY_CATALOG, providerHasSecret } from '../../lib/providers';
 import { createId, currentTimestamp } from '../../lib/storage';
 import { tokens } from '../../tokens';
 
@@ -55,25 +62,17 @@ export default function WorkspaceDetailScreen() {
   const [includeGlobal, setIncludeGlobal] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
+  // Synchronous double-tap guard: a second tap during the fresh
+  // workspace/catalog read is dropped before any work starts.
+  const creatingRef = useRef(false);
   const headingRef = useAccessibilityFocus<View>(
     `workspace:${workspaceId ?? 'none'}:${errorKey ?? 'ok'}`,
   );
 
   const memoryCeiling = workspace?.document.memoryScope ?? 'off';
   const memoryRequest = workspace?.document.memory ?? 'off';
-  const memoryAccess = useMemo(
-    () =>
-      workspace === null
-        ? null
-        : resolveMemoryAccess({
-            config: { memoryScopeCeiling: memoryCeiling },
-            workspace: workspace.document,
-            requestedScope: memoryRequest,
-            includeGlobal,
-          }),
-    [workspace, memoryCeiling, memoryRequest, includeGlobal],
-  );
   // "Policy allows" means the request would reach global if explicitly
   // included; the toggle itself still defaults off.
   const globalAllowed = useMemo(
@@ -104,20 +103,32 @@ export default function WorkspaceDetailScreen() {
   }, [storage, vaultState, workspaceId, loadWorkspace]);
 
   /**
-   * One bounded memory read for the next chat. With global inclusion the refs
-   * span every workspace but only global summaries and this workspace's own
-   * records are kept; other workspaces' records are decrypted transiently and
-   * discarded.
+   * One bounded memory read for the next chat, against the FRESH workspace
+   * document. With global inclusion the refs span every workspace but only
+   * global summaries and this workspace's own records are kept; other
+   * workspaces' records are decrypted transiently and discarded.
    */
-  async function collectMemoryContext(workspaceId: string): Promise<MemoryContext | null> {
-    if (storage === null || memoryAccess === null || memoryAccess.scope === 'off') {
+  async function collectMemoryContextFor(
+    workspaceId: string,
+    document: WorkspaceDocument,
+  ): Promise<MemoryContext | null> {
+    if (storage === null) {
       return null;
     }
-    const refs = memoryAccess.canReadGlobal
+    const access = resolveMemoryAccess({
+      config: { memoryScopeCeiling: document.memoryScope },
+      workspace: document,
+      requestedScope: document.memory ?? 'off',
+      includeGlobal,
+    });
+    if (access.scope === 'off') {
+      return null;
+    }
+    const refs = access.canReadGlobal
       ? await storage.store.listMemoryRefs()
       : await storage.store.listMemoryRefs(workspaceId);
     const scanned = await scanMemoryRecords(memoryDocumentSource(storage.store, refs));
-    const result = memoryAccess.canReadGlobal
+    const result = access.canReadGlobal
       ? {
           ...scanned,
           summaries: scanned.summaries.filter(
@@ -129,19 +140,79 @@ export default function WorkspaceDetailScreen() {
     return buildMemoryContext(result);
   }
 
+  /**
+   * Fresh workspace document and catalog for one creation attempt.
+   *
+   * A failed catalog read is reported with `null`: nothing is created or
+   * changed and the notice says the catalog could not be read. A
+   * successfully-empty read (no provider written yet) is the empty catalog.
+   */
+  async function readFreshDraftSources(workspaceId: string): Promise<{
+    workspace: StoredWorkspace;
+    catalog: ConfigCatalog;
+  } | null> {
+    if (storage === null) {
+      return null;
+    }
+    const freshWorkspace = await storage.store.get(workspaceId);
+    let storedCatalog;
+    try {
+      storedCatalog = await storage.store.providerCatalog.get();
+    } catch {
+      setErrorKey('chat.catalogReadFailed');
+      return null;
+    }
+    return { workspace: freshWorkspace, catalog: storedCatalog?.catalog ?? EMPTY_CATALOG };
+  }
+
+  /** The notice a saved-reference/endpoint refusal surfaces, or `null`. */
+  function reconnectOrBlockedNotice(candidate: ChatReadiness): MessageKey | null {
+    if (candidate.state === 'reconnect' || candidate.state === 'blocked') {
+      return chatReadinessNoticeKey(candidate) ?? 'error.generic';
+    }
+    return null;
+  }
+
   function handleCreateSession(): void {
-    if (storage === null || workspace === null || workspaceId === undefined) {
+    if (
+      storage === null ||
+      workspace === null ||
+      workspaceId === undefined ||
+      creatingRef.current
+    ) {
       return;
     }
+    creatingRef.current = true;
     setBusy(true);
     setErrorKey(null);
     void (async () => {
       try {
+        const targetWorkspaceId = workspaceId;
+        const fresh = await readFreshDraftSources(targetWorkspaceId);
+        if (fresh === null) {
+          return;
+        }
+        // The same shared resolver every other consumer uses: an invalid
+        // saved reference refuses here, before any write or request.
+        const decision = resolveChatReadiness({
+          workspace: fresh.workspace.document,
+          catalog: fresh.catalog,
+          secrets: (provider) =>
+            providerHasSecret(provider)
+              ? { available: true }
+              : { available: false, reason: 'credential-unavailable' },
+        });
+        const notice = reconnectOrBlockedNotice(decision);
+        if (notice !== null) {
+          setErrorKey(notice);
+          return;
+        }
         const sessionId = createId();
         const now = currentTimestamp();
-        const memory = await collectMemoryContext(workspaceId);
+        const memory = await collectMemoryContextFor(targetWorkspaceId, fresh.workspace.document);
         const chat = createChatSession({
-          workspace: workspace.document,
+          workspace: fresh.workspace.document,
+          catalog: fresh.catalog,
           useCaseId,
           sessionId,
           createdAt: now,
@@ -152,18 +223,22 @@ export default function WorkspaceDetailScreen() {
           throw new Error('new chat payload could not be encoded');
         }
         await storage.store.createSession({
-          workspaceId,
+          workspaceId: targetWorkspaceId,
           sessionId,
           payload: encoded.value,
           now,
         });
+        // The create rewrote the workspace session index and raised its
+        // revision: resync from the store, never from the pre-write read.
+        setWorkspace(await storage.store.get(targetWorkspaceId));
         setRefreshToken((value) => value + 1);
         router.push(
-          `/session/${workspaceId}/${sessionId}${memory?.truncated === true ? '?memoryTruncated=1' : ''}`,
+          `/session/${targetWorkspaceId}/${sessionId}${memory?.truncated === true ? '?memoryTruncated=1' : ''}`,
         );
       } catch (error) {
         setErrorKey(mobileErrorMessageKey(error));
       } finally {
+        creatingRef.current = false;
         setBusy(false);
       }
     })();
@@ -171,27 +246,60 @@ export default function WorkspaceDetailScreen() {
 
   /**
    * Start an ephemeral chat: the payload lives in the module-level incognito
-   * store, no session row is created and no memory is read.
+   * store, no session row is created and no memory is read. Same fresh-read
+   * and shared-resolver check as regular creation; a failed read or a broken
+   * saved reference starts nothing.
    */
   function handleIncognitoSession(): void {
-    if (workspace === null || workspaceId === undefined) {
+    if (
+      storage === null ||
+      workspace === null ||
+      workspaceId === undefined ||
+      creatingRef.current
+    ) {
       return;
     }
+    creatingRef.current = true;
+    setBusy(true);
     setErrorKey(null);
-    try {
-      const sessionId = createId();
-      const chat = createChatSession({
-        workspace: workspace.document,
-        useCaseId,
-        sessionId,
-        createdAt: currentTimestamp(),
-        incognito: true,
-      });
-      createIncognitoSession(workspaceId, chat.payload);
-      router.push(`/session/${workspaceId}/${sessionId}?incognito=1`);
-    } catch (error) {
-      setErrorKey(mobileErrorMessageKey(error));
-    }
+    void (async () => {
+      try {
+        const targetWorkspaceId = workspaceId;
+        const fresh = await readFreshDraftSources(targetWorkspaceId);
+        if (fresh === null) {
+          return;
+        }
+        const decision = resolveChatReadiness({
+          workspace: fresh.workspace.document,
+          catalog: fresh.catalog,
+          secrets: (provider) =>
+            providerHasSecret(provider)
+              ? { available: true }
+              : { available: false, reason: 'credential-unavailable' },
+        });
+        const notice = reconnectOrBlockedNotice(decision);
+        if (notice !== null) {
+          setErrorKey(notice);
+          return;
+        }
+        const sessionId = createId();
+        const chat = createChatSession({
+          workspace: fresh.workspace.document,
+          catalog: fresh.catalog,
+          useCaseId,
+          sessionId,
+          createdAt: currentTimestamp(),
+          incognito: true,
+        });
+        createIncognitoSession(targetWorkspaceId, chat.payload);
+        router.push(`/session/${targetWorkspaceId}/${sessionId}?incognito=1`);
+      } catch (error) {
+        setErrorKey(mobileErrorMessageKey(error));
+      } finally {
+        creatingRef.current = false;
+        setBusy(false);
+      }
+    })();
   }
 
   if (vaultState !== 'unlocked') {
@@ -214,9 +322,36 @@ export default function WorkspaceDetailScreen() {
               router.push(`/memory?workspaceId=${workspaceId}`);
             }}
           />
+          <SecondaryButton
+            label={t('privacy.open')}
+            onPress={() => {
+              router.push('/privacy' as never);
+            }}
+          />
           <SecondaryButton label={t('common.cancel')} onPress={() => router.back()} />
         </View>
       </View>
+
+      {/* REAL local search (plan step 14): authorized repository data only,
+          bounded and cancellable, in-memory decryption only, ZERO network —
+          and clearly LOCAL, never a provider web search. */}
+      <SecondaryButton
+        label={t('shell.searchChats')}
+        onPress={() => {
+          setShowSearch((current) => !current);
+        }}
+      />
+      {showSearch && storage !== null ? (
+        <Panel>
+          <SearchPanel
+            store={storage.store}
+            workspaceId={workspaceId}
+            onOpenResult={(sessionId) => {
+              router.push(`/session/${workspaceId}/${sessionId}`);
+            }}
+          />
+        </Panel>
+      ) : null}
 
       {errorKey === null ? null : <AlertText>{t(errorKey)}</AlertText>}
 
@@ -263,7 +398,11 @@ export default function WorkspaceDetailScreen() {
                 busy={busy}
                 onPress={handleCreateSession}
               />
-              <SecondaryButton label={t('chat.incognitoNew')} onPress={handleIncognitoSession} />
+              <SecondaryButton
+                label={t('chat.incognitoNew')}
+                disabled={busy}
+                onPress={handleIncognitoSession}
+              />
             </View>
             <BodyText muted>{t('chat.incognitoHint')}</BodyText>
           </Panel>

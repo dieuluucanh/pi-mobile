@@ -3,32 +3,47 @@
  *
  * Everything here is pure: the transcript reducer owns the visible state
  * (message list, streaming text, partial/stop state, retry availability and
- * whether Send is disabled), the target resolver picks the effective
- * provider/model/thinking pair and its canonical origin, and the message
- * helpers turn a Pi payload into transport messages. The shells only render
- * this state, call the transport and persist the one assistant entry the
- * step-9 accumulator produced.
+ * whether Send is disabled) and the message helpers turn a Pi payload into
+ * transport messages. The one target/readiness decision lives in
+ * `readiness.ts` and is re-exported here so every consumer (creation,
+ * incognito, picker, destination, memory preview, Retry and Send) consults the
+ * same resolver. The shells only render this state, call the transport and
+ * persist the one assistant entry the step-9 accumulator produced.
  *
  * No clock, no I/O and no host global is read. `TransportError` is already
  * secret-free by construction; this module only maps its stable code to a
  * catalog key, never to the provider's text.
  */
 
-import {
-  resolveConfig,
-  type ConfigCatalog,
-  type ModelDocument,
-  type ProviderDocument,
-  type WorkspaceDocument,
-} from '../contracts/index.js';
-import { classifyEndpoint } from '../endpoints/classify.js';
 import type { MessageKey } from '../i18n/messages.js';
 import type { PiMessage, PiMessageEntry } from '../pi/shapes.js';
 import type { SessionPayload } from '../session/payload.js';
 import type { TransportError } from '../transport/errors.js';
 import type { StreamEvent, StreamStopReason } from '../transport/events.js';
-import type { TransportMessage, TransportThinking } from '../transport/port.js';
+import type { TransportMessage } from '../transport/port.js';
 import type { TurnResult } from '../transport/turn.js';
+
+// The shared target/readiness resolver (family-chat task 1.1). Re-exported so
+// the long-standing `./transcript.js` import surface keeps working while the
+// decision itself exists exactly once.
+export {
+  chatReadinessNoticeKey,
+  resolveChatReadiness,
+  resolveChatTarget,
+  type ChatCredentialState,
+  type ChatReadiness,
+  type ChatReadinessBlocked,
+  type ChatReadinessNeedsProvider,
+  type ChatReadinessReady,
+  type ChatReadinessReconnect,
+  type ChatSecretProbe,
+  type ChatSelectionProvenance,
+  type ChatTarget,
+  type ChatTargetRefusal,
+  type ChatTargetResult,
+  type ResolveChatReadinessInput,
+  type ResolveChatTargetInput,
+} from './readiness.js';
 
 /** One rendered transcript entry. */
 export interface TranscriptMessage {
@@ -288,93 +303,6 @@ export function transportMessages(payload: SessionPayload): readonly TransportMe
     messages.push({ role, content: entry.text });
   }
   return messages;
-}
-
-/** Effective chat target: the only provider record a send may use. */
-export interface ChatTarget {
-  readonly provider: ProviderDocument;
-  readonly model: ModelDocument;
-  readonly thinking: TransportThinking;
-  /** Canonical display origin: scheme, host and port only. */
-  readonly origin: string;
-}
-
-export type ChatTargetRefusal = 'no-provider' | 'no-model' | 'config-invalid' | 'endpoint-denied';
-
-export type ChatTargetResult =
-  | { readonly ok: true; readonly target: ChatTarget }
-  | { readonly ok: false; readonly reason: ChatTargetRefusal };
-
-export interface ResolveChatTargetInput {
-  readonly workspace: WorkspaceDocument;
-  readonly catalog: ConfigCatalog;
-}
-
-/**
- * Resolve the effective provider, model and thinking request through the F0
- * precedence chain, then classify exactly that provider's endpoint.
- *
- * The workspace selection wins. When it leaves provider or model unset, the
- * first declared catalog pair is supplied as a session layer so the chat has a
- * concrete target before the model picker of step 28 exists. Nothing is
- * persisted: the layer exists only for this resolution.
- */
-export function resolveChatTarget(input: ResolveChatTargetInput): ChatTargetResult {
-  const { workspace, catalog } = input;
-  const firstProvider = catalog.providers[0];
-  if (firstProvider === undefined) {
-    return { ok: false, reason: 'no-provider' };
-  }
-  const selectedProviderId = workspace.provider ?? firstProvider.id;
-  const firstModel =
-    catalog.models.find((model) => model.provider === selectedProviderId) ?? catalog.models[0];
-  if (firstModel === undefined) {
-    return { ok: false, reason: 'no-model' };
-  }
-
-  const session: {
-    schemaVersion: 1;
-    provider?: string;
-    model?: { provider: string; model: string };
-  } = { schemaVersion: 1 };
-  if (workspace.provider === null || workspace.provider === undefined) {
-    session.provider = selectedProviderId;
-  }
-  if (workspace.model === null || workspace.model === undefined) {
-    session.model = { provider: firstModel.provider, model: firstModel.id };
-  }
-
-  const resolved = resolveConfig({
-    workspace,
-    catalog,
-    session,
-  });
-  if (!resolved.ok || resolved.value.provider === null || resolved.value.model === null) {
-    return { ok: false, reason: resolved.ok ? 'no-model' : 'config-invalid' };
-  }
-
-  const provider = resolved.value.provider;
-  const model = resolved.value.model;
-  const classified = classifyEndpoint(provider.baseUrl, {
-    allowLanHttp: provider.allowLanHttp === true,
-  });
-  if (classified.decision !== 'allow' || classified.origin === null) {
-    return { ok: false, reason: 'endpoint-denied' };
-  }
-
-  const thinking = resolved.value.thinking;
-  return {
-    ok: true,
-    target: Object.freeze({
-      provider,
-      model,
-      thinking: Object.freeze({
-        enabled: thinking.enabled,
-        ...(thinking.enabled && thinking.level !== null ? { level: thinking.level } : {}),
-      }),
-      origin: classified.origin,
-    }),
-  };
 }
 
 /** Catalog key for one typed transport failure. */

@@ -2,31 +2,36 @@
  * Session chat screen.
  *
  * The visible chat state comes from the pure transcript reducer in
- * `@pi-mobile/core`; this screen only renders it, calls the Expo transport and
- * persists the one assistant entry the turn accumulator produced.
- *
- * Send resolves the effective provider/model/thinking pair, shows the
- * canonical origin before sending, streams through the composed mobile
- * transport, offers Stop (abort) while active, disables a second send,
- * persists the complete or partial assistant entry exactly once and never
- * retries automatically. Retry is offered only when nothing was persisted.
+ * `@pi-mobile/core`; this screen renders it and runs turns through the
+ * shared `TurnRunner` contract: the target is captured at Send, a second
+ * tap is refused synchronously, late transport events are isolated by
+ * session and turn identity, the draft is held until the user message is
+ * durably appended (or restored on a failed append with zero provider
+ * calls), and ONE awaited finalization writes the single assistant entry on
+ * every terminal path. Stop stays usable, the next write is blocked until
+ * finalization settles, Retry only when the accumulator permits it, and a
+ * failed final save keeps the reply visible with a local Save reply
+ * recovery that never re-requests the provider.
  */
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
-import { BackHandler, StyleSheet, View } from 'react-native';
+import { BackHandler, KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native';
 import {
   appendMessage,
   buildRememberedMemory,
   canSend,
   canStop,
+  chatReadinessNoticeKey,
   createTranscriptState,
   createTransportError,
   decodeSessionPayload,
   encodeSessionPayload,
   MEMORY_DATA_BEGIN,
+  modelChoicePatch,
+  patchWorkspaceDocument,
   payloadSystemPrompt,
   rememberMemory,
-  resolveChatTarget,
+  resolveChatReadiness,
   resolveMemoryAccess,
   t,
   transcriptMessages,
@@ -34,9 +39,9 @@ import {
   transportErrorKey,
   transportMessages,
   TurnAccumulator,
-  workspaceWithModelChoice,
+  TurnRunner,
+  type ChatReadiness,
   type ChatTarget,
-  type ChatTargetRefusal,
   type ConfigCatalog,
   type MemoryAccess,
   type MemoryScopeRef,
@@ -45,7 +50,7 @@ import {
   type ModelDocument,
   type SessionPayload,
   type ThinkingConfig,
-  type TurnResult,
+  type TurnIdentity,
 } from '@pi-mobile/core';
 import type { StoredSession, StoredWorkspace } from '@pi-mobile/storage';
 
@@ -70,32 +75,39 @@ import {
   SecondaryButton,
   StatusText,
   useAccessibilityFocus,
+  usePaletteStyles,
 } from '../../../components/Ui';
 import {
   discardIncognitoSession,
   readIncognitoSession,
   updateIncognitoSession,
 } from '../../../lib/incognito-store';
-import { EMPTY_CATALOG } from '../../../lib/providers';
+import {
+  deleteReplyRecovery,
+  getReplyRecovery,
+  setReplyRecovery,
+  type ReplyRecovery,
+} from '../../../lib/recovery-store';
+import {
+  readChatDraft,
+  readIncognitoDraft,
+  writeChatDraft,
+  writeIncognitoDraft,
+} from '../../../lib/draft-store';
+import { EMPTY_CATALOG, providerHasSecret } from '../../../lib/providers';
 import { createId, currentTimestamp } from '../../../lib/storage';
-import { tokens } from '../../../tokens';
+import { tokens, type Palette } from '../../../tokens';
 
 function firstParam(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-/** Notice shown when no send target can be resolved. */
-function targetNoticeKey(reason: ChatTargetRefusal): MessageKey {
-  switch (reason) {
-    case 'no-provider':
-      return 'chat.noProviderNotice';
-    case 'no-model':
-      return 'chat.noModelNotice';
-    case 'endpoint-denied':
-      return 'chat.errorEndpointDenied';
-    default:
-      return 'error.generic';
-  }
+/**
+ * Notice for a non-ready chat. The shared resolver decided; this only maps
+ * its stable reason to a catalog key (and null for `ready`).
+ */
+function readinessNoticeKey(readiness: ChatReadiness): MessageKey | null {
+  return chatReadinessNoticeKey(readiness);
 }
 
 /** Editable consent draft for the Remember dialog; nothing is written until Save. */
@@ -114,6 +126,7 @@ function payloadHasMemory(payload: SessionPayload): boolean {
 }
 
 export default function SessionChatScreen() {
+  const styles = usePaletteStyles(buildStyles);
   const params = useLocalSearchParams<{
     workspaceId?: string | string[];
     sessionId?: string | string[];
@@ -139,32 +152,92 @@ export default function SessionChatScreen() {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmExitIncognito, setConfirmExitIncognito] = useState(false);
   const [incognitoEnded, setIncognitoEnded] = useState(false);
+  // An incognito model selection lives in this state only: nothing durable
+  // is ever written from an ephemeral chat.
+  const [incognitoChoice, setIncognitoChoice] = useState<ModelChoice | null>(null);
   const [rememberDraft, setRememberDraft] = useState<RememberDraft | null>(null);
   const [transcript, dispatch] = useReducer(transcriptReducer, undefined, () =>
     createTranscriptState(),
   );
   const abortRef = useRef<AbortController | null>(null);
-  const turnRef = useRef<TurnAccumulator | null>(null);
-  const finalizedRef = useRef(false);
+  // ONE turn lifecycle contract for this route (see `TurnRunner` in core).
+  // No shell-local final text accumulator exists: the core accumulator is
+  // the only source of the assistant bytes.
+  const [turnRunner] = useState(() => new TurnRunner());
+  // The turn whose settlement may still mutate this screen; navigation or
+  // discard clears it so late events/settlements cannot touch another chat.
+  const identityRef = useRef<TurnIdentity | null>(null);
+  const [recovery, setRecovery] = useState<ReplyRecovery | null>(null);
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      turnRunner.discard();
+      identityRef.current = null;
+    },
+    [turnRunner],
+  );
+
   const headingRef = useAccessibilityFocus<View>(
     `session:${sessionId ?? 'none'}:${errorKey ?? 'ok'}`,
   );
 
   const streaming = transcript.phase === 'streaming';
 
-  const target = useMemo(
+  /** Route composer text to the in-memory draft slot of the current chat. */
+  function writeDraft(text: string): void {
+    if (incognito) {
+      writeIncognitoDraft(text);
+    } else if (workspaceId !== undefined && sessionId !== undefined) {
+      writeChatDraft(`${workspaceId}:${sessionId}`, text);
+    }
+  }
+
+  useEffect(() => {
+    // Mount-only seed: reopening this route restores the unsent text.
+    dispatch({
+      type: 'draft',
+      text: incognito
+        ? readIncognitoDraft()
+        : workspaceId !== undefined && sessionId !== undefined
+          ? readChatDraft(`${workspaceId}:${sessionId}`)
+          : '',
+    });
+  }, [workspaceId, sessionId, incognito]);
+
+  // One shared readiness decision feeds Send, Retry, the destination
+  // indicator and the memory chip; the credential probe uses the shell's
+  // provider helper so a key-less destination cannot enable Send. An
+  // incognito selection enters as the session-level choice — never as a
+  // workspace write.
+  const effectiveChoice = useMemo(
+    () => (incognito ? incognitoChoice : null),
+    [incognito, incognitoChoice],
+  );
+  const readiness = useMemo(
     () =>
       catalog === null || workspace === null
         ? null
-        : resolveChatTarget({ workspace: workspace.document, catalog }),
-    [catalog, workspace],
+        : resolveChatReadiness({
+            workspace: workspace.document,
+            catalog,
+            sessionChoice: effectiveChoice,
+            secrets: (provider) =>
+              providerHasSecret(provider)
+                ? { available: true }
+                : { available: false, reason: 'credential-unavailable' },
+          }),
+    [catalog, workspace, effectiveChoice],
   );
 
   const selectedModel = useMemo((): ModelDocument | null => {
     if (catalog === null || workspace === null) {
       return null;
     }
-    const reference = workspace.document.model;
+    const reference =
+      effectiveChoice === null
+        ? workspace.document.model
+        : { provider: effectiveChoice.provider, model: effectiveChoice.model };
     if (reference !== null && reference !== undefined) {
       return (
         catalog.models.find(
@@ -172,9 +245,10 @@ export default function SessionChatScreen() {
         ) ?? null
       );
     }
-    const providerId = workspace.document.provider ?? catalog.providers[0]?.id;
+    const providerId =
+      effectiveChoice?.provider ?? workspace.document.provider ?? catalog.providers[0]?.id;
     return catalog.models.find((model) => model.provider === providerId) ?? null;
-  }, [catalog, workspace]);
+  }, [catalog, workspace, effectiveChoice]);
 
   const memoryAccess = useMemo((): MemoryAccess | null => {
     if (workspace === null) {
@@ -202,21 +276,49 @@ export default function SessionChatScreen() {
     [workspace],
   );
 
+  /**
+   * Persist a picker/thinking choice through the one narrow patch operation.
+   *
+   * The write starts from a validated RE-READ of the stored document, so a
+   * session mutation (or another screen) that already raised the workspace
+   * revision cannot make this write clobber newer state; only a genuine lost
+   * race conflicts, and the caller surfaces the reload-and-retry notice.
+   * An incognito selection writes NOTHING: no workspace default, no durable
+   * session state, no catalog write.
+   */
   const persistModelChoice = useCallback(
     async (choice: ModelChoice): Promise<void> => {
-      if (storage === null || workspace === null) {
+      if (storage === null || workspaceId === undefined) {
         return;
       }
-      const document = workspaceWithModelChoice(workspace.document, choice);
-      const stored = await storage.store.update(document, workspace.revision);
+      if (incognito) {
+        setIncognitoChoice(choice);
+        return;
+      }
+      const fresh = await storage.store.get(workspaceId);
+      const document = patchWorkspaceDocument(fresh.document, modelChoicePatch(choice));
+      const stored = await storage.store.update(document, fresh.revision);
       setWorkspace(stored);
     },
-    [storage, workspace],
+    [storage, workspaceId, incognito],
   );
 
+  /** Resync the workspace document after a session mutation raised it. */
+  const refreshWorkspace = useCallback(async (): Promise<void> => {
+    if (storage === null || workspaceId === undefined) {
+      return;
+    }
+    try {
+      setWorkspace(await storage.store.get(workspaceId));
+    } catch {
+      // A later read or write surfaces a real failure; the chat itself is
+      // unaffected by a metadata resync miss.
+    }
+  }, [storage, workspaceId]);
+
   useEffect(() => {
-    dispatch({ type: 'target', ready: target?.ok === true });
-  }, [target]);
+    dispatch({ type: 'target', ready: readiness?.state === 'ready' });
+  }, [readiness]);
 
   useEffect(() => {
     dispatch({
@@ -229,10 +331,21 @@ export default function SessionChatScreen() {
     if (storage === null || workspaceId === undefined || sessionId === undefined) {
       return;
     }
+    // (Re)loading a chat discards any in-flight turn: its late events are
+    // isolated and it finalizes into ITS OWN session via the captured ports.
+    turnRunner.discard();
+    identityRef.current = null;
     const storedWorkspace = await storage.store.get(workspaceId);
-    const storedCatalog = await storage.store.providerCatalog.get();
     setWorkspace(storedWorkspace);
-    setCatalog(storedCatalog?.catalog ?? EMPTY_CATALOG);
+    // A failed catalog read is distinct from a successfully-empty one: the
+    // read failure says so and leaves Send blocked, empty is a real state.
+    try {
+      const storedCatalog = await storage.store.providerCatalog.get();
+      setCatalog(storedCatalog?.catalog ?? EMPTY_CATALOG);
+    } catch {
+      setCatalog(null);
+      setErrorKey('chat.catalogReadFailed');
+    }
     if (incognito) {
       // Ephemeral: no session row, no session index, no memory read.
       const ephemeral = readIncognitoSession(sessionId);
@@ -260,6 +373,7 @@ export default function SessionChatScreen() {
     setTitle(entry?.title ?? '');
     setArchived(entry?.archived ?? false);
     setRenameValue(entry?.title ?? '');
+    setRecovery(getReplyRecovery(sessionId) ?? null);
   }, [storage, workspaceId, sessionId, incognito]);
 
   useEffect(() => {
@@ -283,97 +397,182 @@ export default function SessionChatScreen() {
   }
 
   /**
-   * Persist the one assistant entry the accumulator produced.
+   * Run one turn through the shared `TurnRunner` contract.
    *
-   * Called at most once per turn: the synchronous ref guard is set before the
-   * first await, so a terminal event racing the pipeline's return cannot write
-   * twice. A turn that persisted nothing is not written at all.
+   * The target is frozen at Send; the runner's guard is synchronous; the
+   * draft is held and restored on a failed user append with ZERO transport
+   * calls; every terminal path settles through the ONE awaited finalization,
+   * so exactly one code path appends the assistant entry. State application
+   * is gated on the turn identity: after navigation or discard, a late
+   * settlement cannot touch the chat that is open now.
    */
-  async function finalizeTurn(result: TurnResult, stored: StoredSession): Promise<void> {
-    if (storage === null || finalizedRef.current) {
-      return;
-    }
-    finalizedRef.current = true;
-    dispatch({ type: 'finish', result });
-    if (result.persistence === 'none') {
-      return;
-    }
-    if (incognito) {
-      // Ephemeral: the payload stays in the in-memory store, nothing is written.
-      if (sessionId !== undefined) {
-        updateIncognitoSession(sessionId, result.document);
-      }
-      setPayload(result.document);
-      return;
-    }
-    const encoded = encodeSessionPayload(result.document);
-    if (!encoded.ok) {
-      setErrorKey('error.generic');
-      return;
-    }
-    try {
-      const saved = await storage.store.appendMessage({
-        workspaceId: stored.workspaceId,
-        sessionId: stored.sessionId,
-        expectedRevision: stored.revision,
-        now: currentTimestamp(),
-        payload: encoded.value,
-      });
-      const decoded = decodeSessionPayload(saved.payload);
-      setOpened(saved);
-      if (decoded.ok) {
-        setPayload(decoded.value);
-      }
-    } catch (error) {
-      setErrorKey(mobileErrorMessageKey(error));
-    }
-  }
-
-  /** Stream one turn through the platform transport. It is never retried here. */
-  async function streamTurn(
-    turn: TurnAccumulator,
-    document: SessionPayload,
-    stored: StoredSession,
-    chosen: ChatTarget,
-  ): Promise<void> {
-    if (storage === null) {
+  async function beginTurn(options: {
+    readonly identity: TurnIdentity;
+    readonly target: ChatTarget;
+    readonly heldDraft: string;
+    readonly base: StoredSession;
+    readonly document: SessionPayload;
+    /** `null` for a Retry: the user entry is already persisted. */
+    readonly userText: string | null;
+    readonly isIncognito: boolean;
+    readonly accumulator?: TurnAccumulator;
+  }): Promise<void> {
+    if (storage === null || sessionId === undefined) {
       return;
     }
     const controller = new AbortController();
     abortRef.current = controller;
-    finalizedRef.current = false;
+    identityRef.current = options.identity;
     dispatch({ type: 'begin' });
-    const systemPrompt = payloadSystemPrompt(document);
-    try {
-      await storage.transport.streamChat({
-        provider: chosen.provider,
-        model: chosen.model,
-        messages: transportMessages(document),
-        ...(systemPrompt === undefined ? {} : { systemPrompt }),
-        thinking: chosen.thinking,
-        maxOutputTokens: chosen.model.maxOutputTokens,
+    await run(async () => {
+      const now = currentTimestamp();
+      let userSaved: StoredSession | null = null;
+      const isCurrent = (): boolean =>
+        identityRef.current !== null && identityRef.current.turnId === options.identity.turnId;
+      const settlement = await turnRunner.begin({
+        identity: options.identity,
+        target: options.target,
+        draft: options.heldDraft,
+        now,
         signal: controller.signal,
-        correlationId: createId(),
-        secretSource: storage.secretSources,
-        onEvent: (event) => {
-          dispatch({ type: 'event', event });
-          const pushed = turn.push(event);
-          if (pushed.result !== null) {
-            void finalizeTurn(pushed.result, stored);
+        ...(options.accumulator === undefined ? {} : { accumulator: options.accumulator }),
+        appendUser: async (): Promise<SessionPayload> => {
+          if (options.userText === null) {
+            // Retry: the user entry was persisted by the original Send.
+            return options.document;
+          }
+          const next = appendMessage(options.document, {
+            role: 'user',
+            text: options.userText,
+            now,
+          });
+          if (options.isIncognito) {
+            // Accepted in memory only: no durable write for an ephemeral chat.
+            updateIncognitoSession(sessionId, next);
+            if (isCurrent()) {
+              setPayload(next);
+            }
+            return next;
+          }
+          const encoded = encodeSessionPayload(next);
+          if (!encoded.ok) {
+            throw new Error('chat payload could not be encoded');
+          }
+          const stored = await storage.store.appendMessage({
+            workspaceId: options.base.workspaceId,
+            sessionId: options.base.sessionId,
+            expectedRevision: options.base.revision,
+            now,
+            payload: encoded.value,
+          });
+          userSaved = stored;
+          const decoded = decodeSessionPayload(stored.payload);
+          if (!decoded.ok) {
+            throw new Error('stored session payload is not a valid Pi document');
+          }
+          if (isCurrent()) {
+            setOpened(stored);
+            setPayload(decoded.value);
+          }
+          return decoded.value;
+        },
+        stream: async (frozen, document, onEvent): Promise<void> => {
+          const systemPrompt = payloadSystemPrompt(document);
+          await storage.transport.streamChat({
+            provider: frozen.target.provider,
+            model: frozen.target.model,
+            messages: transportMessages(document),
+            ...(systemPrompt === undefined ? {} : { systemPrompt }),
+            thinking: frozen.target.thinking,
+            maxOutputTokens: frozen.target.model.maxOutputTokens,
+            signal: controller.signal,
+            correlationId: createId(),
+            secretSource: storage.secretSources,
+            onEvent: (event) => {
+              // Late-event isolation: only the still-current turn renders.
+              if (onEvent(event)) {
+                dispatch({ type: 'event', event });
+              }
+            },
+          });
+        },
+        streamError: () => createTransportError('Network'),
+        persistFinal: async (_frozen, result): Promise<void> => {
+          if (options.isIncognito) {
+            updateIncognitoSession(sessionId, result.document);
+            if (isCurrent()) {
+              setPayload(result.document);
+            }
+            return;
+          }
+          const encoded = encodeSessionPayload(result.document);
+          if (!encoded.ok) {
+            throw new Error('assistant reply could not be encoded');
+          }
+          const afterUser = userSaved ?? options.base;
+          const saved = await storage.store.appendMessage({
+            workspaceId: afterUser.workspaceId,
+            sessionId: afterUser.sessionId,
+            expectedRevision: afterUser.revision,
+            now: currentTimestamp(),
+            payload: encoded.value,
+          });
+          const decoded = decodeSessionPayload(saved.payload);
+          if (isCurrent()) {
+            setOpened(saved);
+            if (decoded.ok) {
+              setPayload(decoded.value);
+            }
+            // The mutation raised the workspace revision: resync before any
+            // later workspace write so it is never built on a stale one.
+            await refreshWorkspace();
           }
         },
       });
-      if (!finalizedRef.current) {
-        const result = controller.signal.aborted ? turn.abort() : turn.complete();
-        await finalizeTurn(result, stored);
-      }
-    } catch {
-      if (!finalizedRef.current) {
-        await finalizeTurn(turn.fail(createTransportError('Network')), stored);
-      }
-    } finally {
+
+      // ---- One settlement path, AFTER the finalization has settled. ----
       abortRef.current = null;
-    }
+      if (settlement.kind === 'already-active') {
+        // Defensive: the synchronous guards upstream make this unreachable.
+        dispatch({ type: 'reset' });
+        return;
+      }
+      if (settlement.kind === 'user-persist-failed') {
+        // Zero provider calls happened. Restore the exact draft verbatim.
+        if (isCurrent()) {
+          dispatch({ type: 'reset' });
+          dispatch({ type: 'draft', text: settlement.draft });
+          writeDraft(settlement.draft);
+        }
+        setErrorKey(mobileErrorMessageKey(settlement.error));
+        return;
+      }
+      if (settlement.kind === 'final-save-failed') {
+        const pending: ReplyRecovery = {
+          workspaceId: options.base.workspaceId,
+          sessionId: options.base.sessionId,
+          baseRevision: (userSaved ?? options.base).revision,
+          result: settlement.result,
+          text: transcriptMessages(settlement.result.document).at(-1)?.text ?? '',
+        };
+        setReplyRecovery(pending);
+        if (isCurrent()) {
+          setRecovery(pending);
+          dispatch({ type: 'finish', result: settlement.result });
+        }
+        setErrorKey(mobileErrorMessageKey(settlement.error));
+        return;
+      }
+      // A durable append (user or assistant) already resynced the workspace
+      // revision inside the ports; incognito wrote nothing durable.
+      if (isCurrent()) {
+        dispatch({ type: 'finish', result: settlement.result });
+        deleteReplyRecovery(options.base.sessionId);
+        setRecovery(null);
+      }
+    }).finally(() => {
+      abortRef.current = null;
+    });
   }
 
   function handleSend(): void {
@@ -381,58 +580,30 @@ export default function SessionChatScreen() {
       storage === null ||
       opened === null ||
       payload === null ||
-      target === null ||
-      !target.ok ||
-      !canSend(transcript)
+      readiness === null ||
+      readiness.state !== 'ready' ||
+      !canSend(transcript) ||
+      // Synchronous double-submit guard before the first await.
+      !turnRunner.canStart
     ) {
       return;
     }
-    const chosen = target.target;
-    const text = transcript.draft;
-    void run(async () => {
-      const now = currentTimestamp();
-      const next = appendMessage(payload, { role: 'user', text, now });
-      dispatch({ type: 'draft', text: '' });
-      if (incognito) {
-        if (sessionId !== undefined) {
-          updateIncognitoSession(sessionId, next);
-        }
-        setPayload(next);
-        const ephemeralTurn = new TurnAccumulator({
-          document: next,
-          now,
-          model: { provider: chosen.provider.id, model: chosen.model.id },
-        });
-        turnRef.current = ephemeralTurn;
-        await streamTurn(ephemeralTurn, next, opened, chosen);
-        return;
-      }
-      const encoded = encodeSessionPayload(next);
-      if (!encoded.ok) {
-        throw new Error('chat payload could not be encoded');
-      }
-      const stored = await storage.store.appendMessage({
-        workspaceId: opened.workspaceId,
-        sessionId: opened.sessionId,
-        expectedRevision: opened.revision,
-        now,
-        payload: encoded.value,
-      });
-      const decoded = decodeSessionPayload(stored.payload);
-      if (!decoded.ok) {
-        throw new Error('stored session payload is not a valid Pi document');
-      }
-      setOpened(stored);
-      setPayload(decoded.value);
-      dispatch({ type: 'draft', text: '' });
-
-      const turn = new TurnAccumulator({
-        document: decoded.value,
-        now,
-        model: { provider: chosen.provider.id, model: chosen.model.id },
-      });
-      turnRef.current = turn;
-      await streamTurn(turn, decoded.value, stored, chosen);
+    // Capture the target AT Send: a later picker, catalog or workspace
+    // change cannot redirect this in-flight turn.
+    const chosen = readiness.target;
+    const held = transcript.draft;
+    const ephemeral = incognito;
+    const identity: TurnIdentity = { sessionId: opened.sessionId, turnId: createId() };
+    dispatch({ type: 'draft', text: '' });
+    writeDraft('');
+    void beginTurn({
+      identity,
+      target: chosen,
+      heldDraft: held,
+      base: opened,
+      document: payload,
+      userText: held,
+      isIncognito: ephemeral,
     });
   }
 
@@ -441,17 +612,72 @@ export default function SessionChatScreen() {
   }
 
   function handleRetry(): void {
-    const previous = turnRef.current;
-    if (previous === null || opened === null || payload === null || target === null || !target.ok) {
+    const previous = turnRunner.lastTurn;
+    if (
+      previous === null ||
+      opened === null ||
+      payload === null ||
+      readiness === null ||
+      readiness.state !== 'ready' ||
+      !turnRunner.canStart
+    ) {
       return;
     }
+    // The accumulator's refusals stay authoritative: `turn-not-finished`
+    // and `assistant-bytes-persisted` can both not Retry here.
     const retried = previous.retry();
     if (!retried.ok) {
       return;
     }
-    turnRef.current = retried.turn;
+    const identity: TurnIdentity = { sessionId: opened.sessionId, turnId: createId() };
+    void beginTurn({
+      identity,
+      target: readiness.target,
+      heldDraft: '',
+      base: opened,
+      document: payload,
+      userText: null,
+      isIncognito: incognito,
+      accumulator: retried.turn,
+    });
+  }
+
+  /**
+   * Local recovery save for a reply whose final save failed: re-append the
+   * SAME finished document to its own session. This performs ZERO provider
+   * requests — a reply is never re-requested merely to store it.
+   */
+  function handleRecoverSave(): void {
+    if (storage === null) {
+      return;
+    }
+    const pending = recovery;
+    if (pending === null) {
+      return;
+    }
     void run(async () => {
-      await streamTurn(retried.turn, payload, opened, target.target);
+      const encoded = encodeSessionPayload(pending.result.document);
+      if (!encoded.ok) {
+        setErrorKey('error.generic');
+        return;
+      }
+      const saved = await storage.store.appendMessage({
+        workspaceId: pending.workspaceId,
+        sessionId: pending.sessionId,
+        expectedRevision: pending.baseRevision,
+        now: currentTimestamp(),
+        payload: encoded.value,
+      });
+      deleteReplyRecovery(pending.sessionId);
+      setRecovery(null);
+      const decoded = decodeSessionPayload(saved.payload);
+      if (identityRef.current === null) {
+        setOpened(saved);
+        if (decoded.ok) {
+          setPayload(decoded.value);
+        }
+      }
+      await refreshWorkspace();
     });
   }
 
@@ -471,6 +697,7 @@ export default function SessionChatScreen() {
       setOpened(stored);
       setTitle(nextTitle);
       setRenaming(false);
+      await refreshWorkspace();
     });
   }
 
@@ -489,6 +716,7 @@ export default function SessionChatScreen() {
       });
       setOpened(stored);
       setArchived(next);
+      await refreshWorkspace();
     });
   }
 
@@ -502,6 +730,10 @@ export default function SessionChatScreen() {
         sessionId: opened.sessionId,
         expectedRevision: opened.revision,
       });
+      turnRunner.discard();
+      identityRef.current = null;
+      deleteReplyRecovery(opened.sessionId);
+      setRecovery(null);
       setConfirmingDelete(false);
       router.back();
     });
@@ -512,6 +744,10 @@ export default function SessionChatScreen() {
     if (sessionId !== undefined) {
       discardIncognitoSession(sessionId);
     }
+    turnRunner.discard();
+    identityRef.current = null;
+    // A CONFIRMED discard clears the incognito draft everywhere it is held.
+    writeIncognitoDraft('');
     setConfirmExitIncognito(false);
     router.back();
   }
@@ -630,16 +866,24 @@ export default function SessionChatScreen() {
         <View ref={headingRef} accessible accessibilityRole="header">
           <Heading level={1}>{title.length > 0 ? title : t('session.untitled')}</Heading>
         </View>
-        {incognito ? (
+        <View style={styles.row}>
           <SecondaryButton
-            label={t('chat.incognitoExit')}
+            label={t('privacy.open')}
             onPress={() => {
-              setConfirmExitIncognito(true);
+              router.push('/privacy' as never);
             }}
           />
-        ) : (
-          <SecondaryButton label={t('common.cancel')} onPress={() => router.back()} />
-        )}
+          {incognito ? (
+            <SecondaryButton
+              label={t('chat.incognitoExit')}
+              onPress={() => {
+                setConfirmExitIncognito(true);
+              }}
+            />
+          ) : (
+            <SecondaryButton label={t('common.cancel')} onPress={() => router.back()} />
+          )}
+        </View>
       </View>
 
       {incognito && confirmExitIncognito ? (
@@ -692,20 +936,32 @@ export default function SessionChatScreen() {
               streaming={streaming}
               streamingText={transcript.streamingText}
             />
-            {target === null ? null : target.ok ? (
+            {readiness === null ? null : readiness.state === 'ready' ? (
               <BodyText muted>
-                {t('chat.originLabel')}: {target.target.origin} · {target.target.provider.name}
+                {t('chat.originLabel')}: {readiness.target.origin} ·{' '}
+                {readiness.target.provider.name}
                 {' / '}
-                {target.target.model.name ?? target.target.model.id}
+                {readiness.target.model.name ?? readiness.target.model.id}
               </BodyText>
             ) : (
-              <BodyText muted>{t(targetNoticeKey(target.reason))}</BodyText>
+              <BodyText muted>{t(readinessNoticeKey(readiness) ?? 'error.generic')}</BodyText>
             )}
             {streaming ? <StatusText>{t('chat.streaming')}</StatusText> : null}
             {transcript.partial ? <BodyText muted>{t('chat.partial')}</BodyText> : null}
             {transcript.phase === 'stopped' ? <StatusText>{t('chat.stopped')}</StatusText> : null}
             {transcript.error === null ? null : (
               <AlertText>{t(transportErrorKey(transcript.error))}</AlertText>
+            )}
+            {recovery === null ? null : (
+              <View style={styles.stack}>
+                <AlertText>{t('chat.replyNotSaved')}</AlertText>
+                <BodyText>{recovery.text}</BodyText>
+                <SecondaryButton
+                  label={t('chat.saveReply')}
+                  disabled={busy || streaming}
+                  onPress={handleRecoverSave}
+                />
+              </View>
             )}
           </Panel>
 
@@ -744,35 +1000,51 @@ export default function SessionChatScreen() {
             />
           </Panel>
 
-          <Panel>
-            <Field label={t('chat.inputLabel')}>
-              <AppTextInput
-                label={t('chat.inputLabel')}
-                value={transcript.draft}
-                placeholder={t('chat.placeholder')}
-                editable={opened !== null}
-                multiline
-                onChangeText={(text) => {
-                  dispatch({ type: 'draft', text });
-                }}
-              />
-            </Field>
-            <View style={styles.row}>
-              <PrimaryButton
-                label={t('chat.send')}
-                disabled={opened === null || !canSend(transcript)}
-                onPress={handleSend}
-              />
-              <SecondaryButton
-                label={t('chat.stop')}
-                disabled={!canStop(transcript)}
-                onPress={handleStop}
-              />
-              {transcript.retryAvailable ? (
-                <SecondaryButton label={t('chat.retry')} onPress={handleRetry} />
-              ) : null}
-            </View>
-          </Panel>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={styles.keyboardAvoid}
+          >
+            <Panel>
+              <Field label={t('chat.inputLabel')}>
+                <AppTextInput
+                  label={t('chat.inputLabel')}
+                  value={transcript.draft}
+                  placeholder={t('chat.placeholder')}
+                  editable={opened !== null}
+                  multiline
+                  returnKeyType="send"
+                  enterKeyHint="send"
+                  blurOnSubmit={false}
+                  onSubmitEditing={() => {
+                    // One Send action: the keyboard's send gesture obeys the
+                    // same core `canSend` decision as the button.
+                    if (canSend(transcript)) {
+                      handleSend();
+                    }
+                  }}
+                  onChangeText={(text) => {
+                    dispatch({ type: 'draft', text });
+                    writeDraft(text);
+                  }}
+                />
+              </Field>
+              <View style={styles.row}>
+                <PrimaryButton
+                  label={t('chat.send')}
+                  disabled={opened === null || !canSend(transcript)}
+                  onPress={handleSend}
+                />
+                <SecondaryButton
+                  label={t('chat.stop')}
+                  disabled={!canStop(transcript)}
+                  onPress={handleStop}
+                />
+                {transcript.retryAvailable ? (
+                  <SecondaryButton label={t('chat.retry')} onPress={handleRetry} />
+                ) : null}
+              </View>
+            </Panel>
+          </KeyboardAvoidingView>
 
           {incognito ? null : (
             <Panel>
@@ -908,32 +1180,37 @@ export default function SessionChatScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: tokens.space.md,
-  },
-  row: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: tokens.space.sm,
-  },
-  stack: {
-    gap: tokens.space.sm,
-  },
-  badge: {
-    paddingHorizontal: tokens.space.sm,
-    paddingVertical: tokens.space.xs,
-    borderRadius: tokens.radius.pill,
-    backgroundColor: tokens.color.surfaceRaised,
-  },
-  fieldGroup: {
-    gap: tokens.space.sm,
-  },
-  selectedOption: {
-    borderColor: tokens.color.accent,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: tokens.space.md,
+    },
+    row: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: tokens.space.sm,
+    },
+    keyboardAvoid: {
+      flexGrow: 0,
+      flexShrink: 0,
+    },
+    stack: {
+      gap: tokens.space.sm,
+    },
+    badge: {
+      paddingHorizontal: tokens.space.sm,
+      paddingVertical: tokens.space.xs,
+      borderRadius: tokens.radius.pill,
+      backgroundColor: color.surfaceRaised,
+    },
+    fieldGroup: {
+      gap: tokens.space.sm,
+    },
+    selectedOption: {
+      borderColor: color.accent,
+    },
+  });

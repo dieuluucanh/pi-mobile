@@ -16,8 +16,8 @@ import {
   type ThinkingLevel,
 } from '@pi-mobile/core';
 
-import { BodyText } from './Ui';
-import { tokens } from '../tokens';
+import { BodyText, usePaletteStyles } from './Ui';
+import { tokens, type Palette } from '../tokens';
 
 export interface ThinkingSettingsProps {
   readonly model: ModelDocument | null;
@@ -32,6 +32,7 @@ export function ThinkingSettings({
   disabled = false,
   onChange,
 }: ThinkingSettingsProps) {
+  const styles = usePaletteStyles(buildStyles);
   const gating = thinkingGating(model ?? {});
   const enabled = value?.enabled === true && gating.supported;
   const level: ThinkingLevel | null =
@@ -96,27 +97,28 @@ export function ThinkingSettings({
   );
 }
 
-const styles = StyleSheet.create({
-  section: {
-    gap: tokens.space.sm,
-  },
-  heading: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeLg,
-    fontWeight: '600',
-  },
-  row: {
-    padding: tokens.space.sm,
-    borderRadius: tokens.radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: tokens.color.border,
-    backgroundColor: tokens.color.surface,
-  },
-  rowChecked: {
-    borderColor: tokens.color.accent,
-  },
-  rowTitle: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeMd,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    section: {
+      gap: tokens.space.sm,
+    },
+    heading: {
+      color: color.text,
+      fontSize: tokens.font.sizeLg,
+      fontWeight: '600',
+    },
+    row: {
+      padding: tokens.space.sm,
+      borderRadius: tokens.radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: color.border,
+      backgroundColor: color.surface,
+    },
+    rowChecked: {
+      borderColor: color.accent,
+    },
+    rowTitle: {
+      color: color.text,
+      fontSize: tokens.font.sizeMd,
+    },
+  });

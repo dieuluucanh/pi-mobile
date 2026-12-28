@@ -4,10 +4,10 @@
  *
  * Opens the first generated artifact (`artifacts/corpus/corpus.sqlite`),
  * unlocks the corpus vault with the documented public fake passphrase, times
- * `SessionRepository.listSessionsPage` and the pure visible-window
- * computation, and prints one Markdown record with the session count, the
- * artifact bytes, the elapsed milliseconds, the page size and the reference
- * device/runtime.
+ * `SessionRepository.listSessionsPage`, the pure visible-window computation,
+ * and a bounded local search over every synthetic session body, and prints one
+ * Markdown record with the session count, the artifact bytes, the elapsed
+ * milliseconds, the page size and the reference device/runtime.
  *
  * The tool only reads the artifact. It never writes into
  * `docs/acceptance/F1.md`: the row records the printed block in the packet so
@@ -29,12 +29,15 @@ const coreDist = path.join(repoRoot, 'packages/core/dist');
 
 const importDist = (packageDir, entry) => import(pathToFileURL(path.join(packageDir, entry)).href);
 
-const { SESSION_PAGE_SIZE, createVault } = await importDist(storageDist, 'index.js');
+const { SESSION_PAGE_SIZE, createVault, createRepositorySearchCorpus } = await importDist(
+  storageDist,
+  'index.js',
+);
 const { createNodeSqliteDriver } = await importDist(storageDist, 'node.js');
 const { AAD_DOMAIN, encodeAad, createWebCryptoCryptoPort, createWebCryptoKdfPort } =
   await importDist(storageDist, 'web.js');
 const { createSqliteStore } = await importDist(storageDist, 'store/sqlite-store.js');
-const { computeVisibleWindow } = await importDist(coreDist, 'index.js');
+const { computeVisibleWindow, runLocalSearch } = await importDist(coreDist, 'index.js');
 
 /**
  * Public fake passphrase. It is a documented non-secret code constant, the
@@ -52,6 +55,10 @@ const WINDOW_INPUT = {
 
 const PAGE_QUERY_RUNS = 5;
 const WINDOW_RUNS = 1000;
+const SEARCH_RUNS = 3;
+// This single term occurs in synthetic assistant bodies, not in titles or
+// workspace names (the workspace name deliberately contains "Corpus").
+const SEARCH_QUERY = 'generated';
 
 function elapsedMs(start) {
   return Number(process.hrtime.bigint() - start) / 1e6;
@@ -183,6 +190,34 @@ try {
   }
   assertDocumentedOrder(page.items);
 
+  const searchDurations = [];
+  let searchOutcome;
+  for (let run = 0; run < SEARCH_RUNS; run += 1) {
+    const corpus = createRepositorySearchCorpus({
+      workspaces: store,
+      sessions: store,
+      workspaceIds: workspaces.map((stored) => stored.document.workspace_id),
+    });
+    const start = process.hrtime.bigint();
+    searchOutcome = await runLocalSearch({
+      query: SEARCH_QUERY,
+      includeArchived: true,
+      corpus,
+    });
+    searchDurations.push(elapsedMs(start));
+  }
+  if (
+    searchOutcome.status !== 'completed' ||
+    searchOutcome.partial ||
+    searchOutcome.scannedSessions !== manifest.counts.sessions ||
+    searchOutcome.scannedBodies !== manifest.counts.sessions ||
+    searchOutcome.matchedTotal !== manifest.counts.sessions ||
+    searchOutcome.results.length !== searchOutcome.limit ||
+    !searchOutcome.truncated
+  ) {
+    throw new Error('the 500-session local search did not meet its bounded-scan expectations');
+  }
+
   const windowInput = { total: page.total, ...WINDOW_INPUT };
   const windowStart = process.hrtime.bigint();
   let window;
@@ -218,6 +253,20 @@ try {
     `| Page query elapsed | ${formatMs(median(pageDurations))} (median of ${String(
       PAGE_QUERY_RUNS,
     )}; min ${formatMs(Math.min(...pageDurations))}) |`,
+  );
+  console.log(
+    `| Local search elapsed | ${formatMs(median(searchDurations))} (median of ${String(
+      SEARCH_RUNS,
+    )}; min ${formatMs(Math.min(...searchDurations))}) |`,
+  );
+  console.log(
+    `| Local search scan | ${String(searchOutcome.scannedSessions)} metadata rows, ${String(
+      searchOutcome.scannedBodies,
+    )} decrypted bodies, ${String(searchOutcome.matchedTotal)} matches, ${String(
+      searchOutcome.results.length,
+    )} returned; partial=${String(searchOutcome.partial)}, truncated=${String(
+      searchOutcome.truncated,
+    )} |`,
   );
   console.log(
     `| Visible window elapsed | ${formatMs(windowDuration, 4)} per call (${String(

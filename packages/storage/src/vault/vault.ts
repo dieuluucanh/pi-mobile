@@ -558,6 +558,14 @@ export class SecretVaultImpl implements SecretVault {
     this.slots.delete(ref);
   }
 
+  /** Destroy every session-only plaintext slot during a manual lock. */
+  clear(): void {
+    for (const slot of this.slots.values()) {
+      zeroize(slot);
+    }
+    this.slots.clear();
+  }
+
   private requireSlot(ref: SecretRef): Uint8Array {
     if (!isSecretRef(ref) || !ref.startsWith(`sref_${this.ownerToken}`)) {
       throw new NotFound('secret');

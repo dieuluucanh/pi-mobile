@@ -44,6 +44,7 @@ import {
   SecondaryButton,
   StatusText,
   useAccessibilityFocus,
+  usePaletteStyles,
 } from './Ui';
 import type { MobileStorage } from '../lib/storage';
 import {
@@ -75,7 +76,7 @@ import {
   type ModelFormValues,
   type ProviderFormValues,
 } from '../lib/providers';
-import { tokens } from '../tokens';
+import { tokens, type Palette } from '../tokens';
 
 export interface ProviderFormProps {
   /** The composed mobile ports. */
@@ -131,6 +132,7 @@ interface ChoiceProps {
 
 /** One selectable option in a native radio/checkbox group. */
 function Choice({ label, selected, disabled, role, onPress }: ChoiceProps) {
+  const styles = usePaletteStyles(buildStyles);
   return (
     <Pressable
       accessibilityRole={role}
@@ -154,6 +156,7 @@ export function ProviderForm({
   onSaved,
   onDeleted,
 }: ProviderFormProps) {
+  const styles = usePaletteStyles(buildStyles);
   const { vaultState } = useStorageContext();
   const [catalog, setCatalog] = useState<ConfigCatalog>(EMPTY_CATALOG);
   const [revision, setRevision] = useState<number | null>(null);
@@ -952,80 +955,81 @@ export function ProviderForm({
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: tokens.space.md,
-  },
-  row: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: tokens.space.sm,
-  },
-  inline: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: tokens.space.md,
-  },
-  fieldGroup: {
-    gap: tokens.space.xs,
-  },
-  fieldLabel: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeSm,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-  },
-  choice: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: tokens.space.md,
-    paddingVertical: tokens.space.sm,
-    borderRadius: tokens.radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: tokens.color.border,
-    backgroundColor: tokens.color.background,
-  },
-  choiceSelected: {
-    borderColor: tokens.color.accent,
-  },
-  choiceText: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeMd,
-  },
-  list: {
-    gap: tokens.space.sm,
-  },
-  listItem: {
-    gap: 2,
-    padding: tokens.space.md,
-    borderRadius: tokens.radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: tokens.color.border,
-    backgroundColor: tokens.color.background,
-  },
-  listItemActive: {
-    borderColor: tokens.color.accent,
-  },
-  listTitle: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeMd,
-    fontWeight: '600',
-  },
-  listMeta: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeSm,
-  },
-  alert: {
-    color: tokens.color.danger,
-    fontSize: tokens.font.sizeMd,
-  },
-  status: {
-    color: tokens.color.success,
-    fontSize: tokens.font.sizeMd,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: tokens.space.md,
+    },
+    row: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: tokens.space.sm,
+    },
+    inline: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: tokens.space.md,
+    },
+    fieldGroup: {
+      gap: tokens.space.xs,
+    },
+    fieldLabel: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeSm,
+      fontWeight: '600',
+      textTransform: 'uppercase',
+    },
+    choice: {
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: tokens.space.md,
+      paddingVertical: tokens.space.sm,
+      borderRadius: tokens.radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: color.border,
+      backgroundColor: color.background,
+    },
+    choiceSelected: {
+      borderColor: color.accent,
+    },
+    choiceText: {
+      color: color.text,
+      fontSize: tokens.font.sizeMd,
+    },
+    list: {
+      gap: tokens.space.sm,
+    },
+    listItem: {
+      gap: 2,
+      padding: tokens.space.md,
+      borderRadius: tokens.radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: color.border,
+      backgroundColor: color.background,
+    },
+    listItemActive: {
+      borderColor: color.accent,
+    },
+    listTitle: {
+      color: color.text,
+      fontSize: tokens.font.sizeMd,
+      fontWeight: '600',
+    },
+    listMeta: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeSm,
+    },
+    alert: {
+      color: color.danger,
+      fontSize: tokens.font.sizeMd,
+    },
+    status: {
+      color: color.success,
+      fontSize: tokens.font.sizeMd,
+    },
+  });

@@ -30,7 +30,8 @@ import {
   type WorkspaceDocument,
 } from '../contracts/index.js';
 import type { MessageKey } from '../i18n/index.js';
-import { parseConfigLayerDocument, parseWorkspaceDocument } from '../contracts/parse.js';
+import { parseConfigLayerDocument } from '../contracts/parse.js';
+import { modelChoicePatch, patchWorkspaceDocument } from './workspace-patch.js';
 import {
   mergeModelCapabilities,
   resolveThinking,
@@ -277,27 +278,18 @@ export function workspaceModelChoice(
 /**
  * Persist a selection into the workspace config layer.
  *
- * The whole document is re-validated, so the result is always a valid
- * workspace. Only the `provider`/`model`/`thinking` layer fields change; the
- * catalog model (and therefore a user's capability choices) is never touched.
+ * This is the picker's use of the one narrow workspace patch operation
+ * (`patchWorkspaceDocument`): the whole document is re-validated, so the
+ * result is always a valid workspace, and only the
+ * `provider`/`model`/`thinking` layer fields change; the catalog model (and
+ * therefore a user's capability choices) and every other workspace field —
+ * including the complete session index — are never touched.
  */
 export function workspaceWithModelChoice(
   workspace: WorkspaceDocument,
   choice: ModelChoice,
 ): WorkspaceDocument {
-  const candidate = {
-    ...workspace,
-    provider: choice.provider,
-    model: { provider: choice.provider, model: choice.model },
-  };
-  const parsed =
-    choice.thinking === undefined
-      ? parseWorkspaceDocument(candidate)
-      : parseWorkspaceDocument({ ...candidate, thinking: choice.thinking });
-  if (!parsed.ok) {
-    throw new Error('model choice produced an invalid workspace document');
-  }
-  return parsed.value;
+  return patchWorkspaceDocument(workspace, modelChoicePatch(choice));
 }
 
 /** Read the persisted selection out of a session config layer, if complete. */

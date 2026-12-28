@@ -17,8 +17,8 @@ import {
   type ModelReference,
 } from '@pi-mobile/core';
 
-import { BodyText, Chip } from './Ui';
-import { tokens } from '../tokens';
+import { BodyText, Chip, usePaletteStyles } from './Ui';
+import { tokens, type Palette } from '../tokens';
 
 export interface ModelPickerProps {
   readonly catalog: ConfigCatalog;
@@ -28,6 +28,7 @@ export interface ModelPickerProps {
 }
 
 export function ModelPicker({ catalog, selected, disabled = false, onSelect }: ModelPickerProps) {
+  const styles = usePaletteStyles(buildStyles);
   const groups = groupModelsByProvider(catalog);
 
   return (
@@ -84,45 +85,46 @@ export function ModelPicker({ catalog, selected, disabled = false, onSelect }: M
   );
 }
 
-const styles = StyleSheet.create({
-  section: {
-    gap: tokens.space.sm,
-  },
-  heading: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeLg,
-    fontWeight: '600',
-  },
-  group: {
-    gap: tokens.space.xs,
-  },
-  groupTitle: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeSm,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-  },
-  row: {
-    gap: tokens.space.xs,
-    padding: tokens.space.sm,
-    borderRadius: tokens.radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: tokens.color.border,
-    backgroundColor: tokens.color.surface,
-  },
-  rowChecked: {
-    borderColor: tokens.color.accent,
-  },
-  rowTitle: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeMd,
-    fontWeight: '600',
-  },
-  rowMeta: {
-    gap: tokens.space.xs,
-  },
-  hint: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeSm,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    section: {
+      gap: tokens.space.sm,
+    },
+    heading: {
+      color: color.text,
+      fontSize: tokens.font.sizeLg,
+      fontWeight: '600',
+    },
+    group: {
+      gap: tokens.space.xs,
+    },
+    groupTitle: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeSm,
+      fontWeight: '600',
+      textTransform: 'uppercase',
+    },
+    row: {
+      gap: tokens.space.xs,
+      padding: tokens.space.sm,
+      borderRadius: tokens.radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: color.border,
+      backgroundColor: color.surface,
+    },
+    rowChecked: {
+      borderColor: color.accent,
+    },
+    rowTitle: {
+      color: color.text,
+      fontSize: tokens.font.sizeMd,
+      fontWeight: '600',
+    },
+    rowMeta: {
+      gap: tokens.space.xs,
+    },
+    hint: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeSm,
+    },
+  });

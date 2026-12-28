@@ -7,7 +7,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Redirect, useRouter } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { t, type MessageKey } from '@pi-mobile/core';
+import {
+  DEFAULT_WORKSPACE_FORM,
+  isUseCaseId,
+  t,
+  workspaceDocumentFromForm,
+  workspaceFormValues,
+  type MessageKey,
+  type WorkspaceFormValues,
+} from '@pi-mobile/core';
 import type { StoredWorkspace } from '@pi-mobile/storage';
 
 import { mobileErrorMessageKey } from '../../components/Errors';
@@ -23,18 +31,14 @@ import {
   SecondaryButton,
   StatusText,
   useAccessibilityFocus,
+  usePaletteStyles,
 } from '../../components/Ui';
-import {
-  buildMobileWorkspaceDocument,
-  DEFAULT_MOBILE_WORKSPACE_FORM,
-  isKnownUseCase,
-  mobileWorkspaceFormValues,
-  WorkspaceForm,
-} from '../../components/WorkspaceForm';
+import { WorkspaceForm } from '../../components/WorkspaceForm';
 import { createId } from '../../lib/storage';
-import { tokens } from '../../tokens';
+import { tokens, type Palette } from '../../tokens';
 
 export default function WorkspaceIndexScreen() {
+  const styles = usePaletteStyles(buildStyles);
   const { storage, vaultState } = useStorageContext();
   const router = useRouter();
   const [workspaces, setWorkspaces] = useState<readonly StoredWorkspace[]>([]);
@@ -78,15 +82,13 @@ export default function WorkspaceIndexScreen() {
     setConfirmingDelete(false);
   }
 
-  async function handleSubmit(
-    values: Parameters<typeof buildMobileWorkspaceDocument>[0]['values'],
-  ): Promise<void> {
+  async function handleSubmit(values: WorkspaceFormValues): Promise<void> {
     if (storage === null) {
       return;
     }
     await run(async () => {
       const target = editing;
-      const document = buildMobileWorkspaceDocument({
+      const document = workspaceDocumentFromForm({
         workspaceId: target?.document.workspace_id ?? createId(),
         values,
         ...(target === null ? {} : { base: target.document }),
@@ -94,7 +96,18 @@ export default function WorkspaceIndexScreen() {
       if (target === null) {
         await storage.store.create(document);
       } else {
-        await storage.store.update(document, target.revision);
+        try {
+          // Optimistic concurrency against the revision the form was opened
+          // at: a concurrent change is a real Conflict, never a silent
+          // overwrite. The builder only ever replaces the form's own fields,
+          // so the newer session index and saved selection stay intact.
+          await storage.store.update(document, target.revision);
+        } catch (error) {
+          // Resync first, so the reload-and-retry notice matches what the
+          // list shows and a Retry uses the newer revision.
+          await reload().catch(() => undefined);
+          throw error;
+        }
       }
       setEditing(null);
       setConfirmingDelete(false);
@@ -122,7 +135,7 @@ export default function WorkspaceIndexScreen() {
   }
 
   const formValues =
-    editing === null ? DEFAULT_MOBILE_WORKSPACE_FORM : mobileWorkspaceFormValues(editing.document);
+    editing === null ? DEFAULT_WORKSPACE_FORM : workspaceFormValues(editing.document);
 
   return (
     <Screen scroll>
@@ -138,6 +151,13 @@ export default function WorkspaceIndexScreen() {
               router.push('/providers');
             }}
           />
+          <SecondaryButton
+            label={t('privacy.open')}
+            disabled={busy}
+            onPress={() => {
+              router.push('/privacy' as never);
+            }}
+          />
           <PrimaryButton label={t('workspace.create')} disabled={busy} onPress={startCreate} />
         </View>
       </View>
@@ -150,7 +170,7 @@ export default function WorkspaceIndexScreen() {
           <View style={styles.list} accessibilityRole="list">
             {workspaces.map((workspace) => {
               const active = editing?.document.workspace_id === workspace.document.workspace_id;
-              const useCaseId = isKnownUseCase(workspace.document.useCase)
+              const useCaseId = isUseCaseId(workspace.document.useCase)
                 ? workspace.document.useCase
                 : 'general';
               return (
@@ -227,50 +247,51 @@ export default function WorkspaceIndexScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: tokens.space.md,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: tokens.space.sm,
-  },
-  list: {
-    gap: tokens.space.sm,
-  },
-  listRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: tokens.space.sm,
-  },
-  listItem: {
-    flex: 1,
-    gap: 2,
-    padding: tokens.space.md,
-    borderRadius: tokens.radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: tokens.color.border,
-    backgroundColor: tokens.color.background,
-  },
-  listItemActive: {
-    borderColor: tokens.color.accent,
-  },
-  listTitle: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeMd,
-    fontWeight: '600',
-  },
-  listMeta: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeSm,
-  },
-  row: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: tokens.space.sm,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: tokens.space.md,
+    },
+    headerActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: tokens.space.sm,
+    },
+    list: {
+      gap: tokens.space.sm,
+    },
+    listRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: tokens.space.sm,
+    },
+    listItem: {
+      flex: 1,
+      gap: 2,
+      padding: tokens.space.md,
+      borderRadius: tokens.radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: color.border,
+      backgroundColor: color.background,
+    },
+    listItemActive: {
+      borderColor: color.accent,
+    },
+    listTitle: {
+      color: color.text,
+      fontSize: tokens.font.sizeMd,
+      fontWeight: '600',
+    },
+    listMeta: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeSm,
+    },
+    row: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: tokens.space.sm,
+    },
+  });

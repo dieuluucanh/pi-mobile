@@ -76,6 +76,8 @@ export interface SecretSources {
   revoke(ref: SecretRef): Promise<void>;
   /** Revoke every reference of a provider that is being deleted. */
   revokeProvider(refs: readonly SecretRef[]): Promise<void>;
+  /** Clear all session-only plaintext slots during a manual lock. */
+  clearSession(): void;
 }
 
 export interface SecretSourcesDependencies {
@@ -146,6 +148,10 @@ export function createSecretSources(dependencies: SecretSourcesDependencies): Se
           await persistent.delete(ref, stored.revision);
         });
       }
+    },
+
+    clearSession(): void {
+      session.clear();
     },
   };
 }

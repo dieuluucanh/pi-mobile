@@ -1102,6 +1102,133 @@ export function runStoreConformance(label: string, createAdapter: () => StoreAda
       expect(await indexEntry(adapter, WORKSPACE_A, SESSION_A)).toEqual(beforeIndex);
     });
 
+    it('raises the workspace revision on every session mutation and rejects stale workspace writes', async () => {
+      // 1.2 conformance: a shell that captured workspace revision R before a
+      // session mutation must learn the write is stale. Every session
+      // mutation (create, append, rename, archive, delete) rewrites the
+      // workspace document's session index and raises its revision, so a
+      // later `update` built on R returns `Conflict` — never a silent
+      // overwrite — while a re-read-then-patch of a disjoint field succeeds
+      // and carries the COMPLETE session index.
+      await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+
+      const mutationRound = async (
+        label: string,
+        revisionBefore: number,
+        mutate: () => Promise<unknown>,
+      ): Promise<number> => {
+        const captured = await adapter.workspaces.get(WORKSPACE_A);
+        expect(captured.revision).toBe(revisionBefore);
+
+        await mutate();
+
+        const after = await adapter.workspaces.get(WORKSPACE_A);
+        expect(after.revision).toBe(revisionBefore + 1);
+
+        // A write still based on the captured revision R is a Conflict and
+        // changes nothing stored.
+        await expect(
+          adapter.workspaces.update(
+            { ...captured.document, name: `${label} stale overwrite` },
+            captured.revision,
+          ),
+        ).rejects.toBeInstanceOf(Conflict);
+        expect(await adapter.workspaces.get(WORKSPACE_A)).toEqual(after);
+
+        // A validated re-read-then-patch of a disjoint field succeeds and
+        // provably preserves the whole session index of the re-read document.
+        const patched = await adapter.workspaces.update(
+          { ...after.document, name: `${label} patched name` },
+          after.revision,
+        );
+        expect(patched.revision).toBe(revisionBefore + 2);
+        expect(patched.document.sessionIndex).toEqual(after.document.sessionIndex);
+        expect(patched.document.sessionIndex.length).toBeGreaterThan(0);
+        return revisionBefore + 2;
+      };
+
+      const first = sessionPayload(WORKSPACE_A, SESSION_A, T1, [
+        { role: 'user', text: 'Revision round question', now: T1 },
+      ]);
+      let revision = await mutationRound('create', 1, () =>
+        adapter.sessions.createSession({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          payload: first.text,
+          now: T1,
+        }),
+      );
+
+      const second = sessionPayload(WORKSPACE_A, SESSION_A, T1, [
+        { role: 'user', text: 'Revision round question', now: T1 },
+        { role: 'assistant', text: 'Revision round answer', now: T2 },
+      ]);
+      revision = await mutationRound('append', revision, () =>
+        adapter.sessions.appendMessage({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          expectedRevision: 1,
+          now: T2,
+          payload: second.text,
+        }),
+      );
+
+      revision = await mutationRound('rename', revision, () =>
+        adapter.sessions.renameSession({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          expectedRevision: 2,
+          now: T3,
+          title: 'Revision round title',
+        }),
+      );
+
+      revision = await mutationRound('archive', revision, () =>
+        adapter.sessions.setSessionArchived({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          expectedRevision: 3,
+          now: T4,
+          archived: true,
+        }),
+      );
+
+      // Delete removes the session row and its index entry, and raises the
+      // workspace revision one final time.
+      const beforeDelete = await adapter.workspaces.get(WORKSPACE_A);
+      expect(beforeDelete.revision).toBe(revision);
+      await adapter.sessions.deleteSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        expectedRevision: 4,
+      });
+      revision = revision + 1;
+      const afterDelete1 = await adapter.workspaces.get(WORKSPACE_A);
+      expect(afterDelete1.revision).toBe(revision);
+      await expect(
+        adapter.workspaces.update(
+          { ...beforeDelete.document, name: 'delete stale overwrite' },
+          beforeDelete.revision,
+        ),
+      ).rejects.toBeInstanceOf(Conflict);
+      expect(await adapter.workspaces.get(WORKSPACE_A)).toEqual(afterDelete1);
+
+      // A deleted record stays deleted: a disjoint re-read-then-patch after
+      // the delete cannot resurrect it — the row is gone, the index entry is
+      // gone, and it stays gone across the patch.
+      const afterDelete = await adapter.workspaces.get(WORKSPACE_A);
+      expect(afterDelete.document.sessionIndex).toEqual([]);
+      const patchedAfterDelete = await adapter.workspaces.update(
+        { ...afterDelete.document, name: 'patched after delete' },
+        afterDelete.revision,
+      );
+      expect(patchedAfterDelete.document.sessionIndex).toEqual([]);
+      await expect(adapter.sessions.getSession(WORKSPACE_A, SESSION_A)).rejects.toBeInstanceOf(
+        NotFound,
+      );
+      expect(await adapter.sessions.listSessions(WORKSPACE_A)).toEqual([]);
+    });
+
     it('survives a warm restart', async () => {
       await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
       const payload = sessionPayload(WORKSPACE_A, SESSION_A, T1, [

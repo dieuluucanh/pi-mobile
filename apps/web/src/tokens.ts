@@ -7,15 +7,35 @@
  * the styles can never drift apart.
  */
 
+/**
+ * Semantic color layers, in one table per scheme:
+ *
+ * - `background` is the canvas; `surface` groups content (panels, sheets);
+ *   `surfaceRaised` lifts controls (inputs, buttons, assistant bubbles) one
+ *   step further; `surfaceSunken` recesses scrolling containers (transcript,
+ *   session list) below the surface. `accentSubtle` tints selected/hovered
+ *   rows without a second accent.
+ * - Every normal-text pair (text and textMuted against all four layers) and
+ *   every control pair (accent/danger/success, accent text, focus ring) is
+ *   measured at ≥ 4.5:1; borders and the focus indicator clear 3:1 against
+ *   every layer (F4 corrections applied to the Desktop starting palette).
+ * - Disabled states use explicit `textDisabled`/`borderDisabled` instead of
+ *   opacity blending, so a disabled control stays readable (≥ 4.5:1 text)
+ *   while remaining visibly inert.
+ */
 export const tokens = {
   color: {
     light: {
       background: '#ffffff',
       surface: '#f6f8fa',
       surfaceRaised: '#eef2f6',
+      surfaceSunken: '#e3e8ee',
+      accentSubtle: '#dee8f7',
       border: '#6e7781',
+      borderDisabled: '#9aa3ad',
       text: '#1f2328',
       textMuted: '#59636e',
+      textDisabled: '#5e6772',
       accent: '#0757b6',
       accentText: '#ffffff',
       danger: '#a40e26',
@@ -27,9 +47,13 @@ export const tokens = {
       background: '#0d1117',
       surface: '#161b22',
       surfaceRaised: '#1f2630',
+      surfaceSunken: '#0a0c11',
+      accentSubtle: '#1c2a44',
       border: '#6e7681',
+      borderDisabled: '#586069',
       text: '#e6edf3',
       textMuted: '#9aa4b2',
+      textDisabled: '#8a93a3',
       accent: '#7aa2f7',
       accentText: '#0d1117',
       danger: '#f7768e',
@@ -38,6 +62,7 @@ export const tokens = {
       focus: '#7aa2f7',
     },
   },
+  /** 4-unit spacing grid. */
   space: {
     xs: '4px',
     sm: '8px',
@@ -46,10 +71,12 @@ export const tokens = {
     xl: '24px',
     xxl: '32px',
   },
+  /** 6/8/10/14 radius scale plus pills. */
   radius: {
     sm: '6px',
-    md: '10px',
-    lg: '16px',
+    md: '8px',
+    lg: '10px',
+    xl: '14px',
     pill: '999px',
   },
   font: {
@@ -68,6 +95,10 @@ export const tokens = {
     /** Extra rows rendered above and below the viewport. */
     sessionOverscan: 3,
     sidebarWidth: '320px',
+    /** Collapsible chat rail width (layout sketch, task 3.2). */
+    railWidth: '280px',
+    /** Centered reading column maximum width (layout sketch, task 3.2). */
+    readingWidth: '720px',
   },
 } as const;
 
@@ -85,9 +116,13 @@ export function tokenVariables(scheme: ColorScheme): TokenVariables {
     '--color-bg': color.background,
     '--color-surface': color.surface,
     '--color-surface-raised': color.surfaceRaised,
+    '--color-surface-sunken': color.surfaceSunken,
+    '--color-accent-subtle': color.accentSubtle,
     '--color-border': color.border,
+    '--color-border-disabled': color.borderDisabled,
     '--color-text': color.text,
     '--color-text-muted': color.textMuted,
+    '--color-text-disabled': color.textDisabled,
     '--color-accent': color.accent,
     '--color-accent-text': color.accentText,
     '--color-danger': color.danger,
@@ -103,6 +138,7 @@ export function tokenVariables(scheme: ColorScheme): TokenVariables {
     '--radius-sm': tokens.radius.sm,
     '--radius-md': tokens.radius.md,
     '--radius-lg': tokens.radius.lg,
+    '--radius-xl': tokens.radius.xl,
     '--radius-pill': tokens.radius.pill,
     '--font-family': tokens.font.family,
     '--font-mono': tokens.font.mono,
@@ -112,5 +148,7 @@ export function tokenVariables(scheme: ColorScheme): TokenVariables {
     '--font-size-xl': tokens.font.sizeXl,
     '--session-row-height': `${String(tokens.layout.sessionRowHeight)}px`,
     '--sidebar-width': tokens.layout.sidebarWidth,
+    '--rail-width': tokens.layout.railWidth,
+    '--reading-width': tokens.layout.readingWidth,
   };
 }

@@ -9,6 +9,8 @@ export * from './use-cases/index.js';
 export * from './chat/index.js';
 export * from './i18n/index.js';
 export * from './layout/index.js';
+export * from './markdown/index.js';
+export * from './search/index.js';
 export * from './endpoints/index.js';
 export * from './capability/index.js';
 export * from './transport/index.js';

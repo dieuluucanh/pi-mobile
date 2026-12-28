@@ -13,8 +13,8 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { computeVisibleWindow, t, type SessionIndexEntry } from '@pi-mobile/core';
 import { SESSION_PAGE_SIZE, type SessionRepository } from '@pi-mobile/storage';
 
-import { tokens } from '../tokens';
-import { BodyText, Heading } from './Ui';
+import { tokens, type Palette } from '../tokens';
+import { BodyText, Heading, usePaletteStyles } from './Ui';
 
 const ROW_HEIGHT = tokens.layout.sessionRowHeight;
 const OVERSCAN = tokens.layout.sessionOverscan;
@@ -35,6 +35,7 @@ export function SessionList({
   refreshToken,
   onSelect,
 }: SessionListProps) {
+  const styles = usePaletteStyles(buildStyles);
   const [entries, setEntries] = useState<readonly SessionIndexEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -169,13 +170,24 @@ export function SessionList({
                     active ? styles.rowActive : null,
                   ]}
                 >
-                  <Text numberOfLines={1} style={styles.rowTitle}>
-                    {entry.title.length > 0 ? entry.title : t('session.untitled')}
-                  </Text>
-                  <Text numberOfLines={1} style={styles.rowMeta}>
-                    {new Date(entry.updatedAt).toLocaleString()}
-                    {entry.archived ? ` · ${t('session.archivedBadge')}` : ''}
-                  </Text>
+                  {/* Row metrics (task 3.2 re-measure): one LINE — title plus
+                      trailing meta, each truncated to one line with an
+                      ellipsis. At 100% text the line needs ≈ 18 px + the
+                      hairline; at 200% accessibility text it needs
+                      28 px × 1.25 ≈ 35 px + padding ≈ 43 px — BOTH fit
+                      inside the fixed 56 dp row (which also keeps the
+                      44 pt / 48 dp touch target). A stacked two-line row
+                      would have needed ≈ 67 dp at 200% and clipped inside
+                      56, which is why the layout collapsed to one line. */}
+                  <View style={styles.rowLine}>
+                    <Text numberOfLines={1} style={styles.rowTitle}>
+                      {entry.title.length > 0 ? entry.title : t('session.untitled')}
+                    </Text>
+                    <Text numberOfLines={1} style={styles.rowMeta}>
+                      {new Date(entry.updatedAt).toLocaleString()}
+                      {entry.archived ? ` · ${t('session.archivedBadge')}` : ''}
+                    </Text>
+                  </View>
                 </Pressable>
               );
             })}
@@ -186,49 +198,57 @@ export function SessionList({
   );
 }
 
-const styles = StyleSheet.create({
-  stack: {
-    gap: tokens.space.sm,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  count: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeSm,
-  },
-  alert: {
-    color: tokens.color.danger,
-    fontSize: tokens.font.sizeMd,
-  },
-  viewport: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: tokens.color.border,
-    borderRadius: tokens.radius.sm,
-    backgroundColor: tokens.color.background,
-  },
-  row: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    justifyContent: 'center',
-    gap: 2,
-    paddingHorizontal: tokens.space.md,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: tokens.color.border,
-  },
-  rowActive: {
-    backgroundColor: tokens.color.surfaceRaised,
-  },
-  rowTitle: {
-    color: tokens.color.text,
-    fontSize: tokens.font.sizeMd,
-    fontWeight: '600',
-  },
-  rowMeta: {
-    color: tokens.color.textMuted,
-    fontSize: tokens.font.sizeSm,
-  },
-});
+const buildStyles = (color: Palette) =>
+  StyleSheet.create({
+    stack: {
+      gap: tokens.space.sm,
+    },
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    count: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeSm,
+    },
+    alert: {
+      color: color.danger,
+      fontSize: tokens.font.sizeMd,
+    },
+    viewport: {
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: color.border,
+      borderRadius: tokens.radius.sm,
+      backgroundColor: color.background,
+    },
+    row: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      justifyContent: 'center',
+      paddingHorizontal: tokens.space.md,
+      minHeight: 48,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: color.border,
+    },
+    rowLine: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      gap: tokens.space.sm,
+    },
+    rowActive: {
+      backgroundColor: color.surfaceRaised,
+    },
+    rowTitle: {
+      color: color.text,
+      fontSize: tokens.font.sizeMd,
+      fontWeight: '600',
+      flexShrink: 1,
+    },
+    rowMeta: {
+      color: color.textMuted,
+      fontSize: tokens.font.sizeSm,
+      flexShrink: 0,
+    },
+  });

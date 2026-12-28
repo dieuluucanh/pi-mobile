@@ -20,6 +20,7 @@ import {
   test,
   unlockE2eVault,
 } from './fixtures';
+import type { Page } from '@playwright/test';
 
 const WORKSPACE = 'Incognito workspace';
 
@@ -64,4 +65,52 @@ test('incognito streams a turn but persists no session and no memory', async ({ 
   // And the incognito turn wrote no memory record.
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await expect(page.getByText('No memories yet.')).toBeVisible();
+});
+
+/**
+ * Draft ownership for ephemeral chats: an incognito draft survives a Settings
+ * visit, and a CONFIRMED discard clears it everywhere it was held.
+ */
+async function openIncognitoChat(page: Page): Promise<void> {
+  await page.goto('/');
+  await createE2eVault(page);
+  await openE2eProviders(page);
+  await createE2eProvider(page, {
+    id: 'fake-openai',
+    name: 'Fake OpenAI',
+    secret: SESSION_PROVIDER_SECRET,
+  });
+  await createE2eModel(page, { id: 'fake-model', name: 'Fake model' });
+  await page.getByRole('main').getByRole('button', { name: 'Back to workspaces' }).click();
+  await createE2eWorkspace(page, 'Incognito drafts');
+  await openE2eWorkspace(page, 'Incognito drafts');
+  await page.getByRole('button', { name: 'New incognito chat' }).click();
+  await expect(
+    page.getByText('Incognito chats are not saved and never write memory.'),
+  ).toBeVisible();
+}
+
+test('a confirmed incognito discard clears the unsent draft', async ({ page }) => {
+  await openIncognitoChat(page);
+  await page.locator('#chat-message').fill('discard me');
+
+  await page.getByRole('button', { name: 'Exit incognito' }).first().click();
+  await page.getByRole('button', { name: 'Confirm' }).click();
+
+  // A fresh incognito chat starts with a clean composer, not the discarded text.
+  await page.getByRole('button', { name: 'New incognito chat' }).click();
+  await expect(page.locator('#chat-message')).toHaveValue('');
+});
+
+test('an incognito draft survives a trip to Providers and back', async ({ page }) => {
+  await openIncognitoChat(page);
+  await page.locator('#chat-message').fill('hold this ephemeral text');
+
+  await page.getByRole('button', { name: 'Providers', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Providers', level: 2 })).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Back to workspaces' }).click();
+
+  // The ephemeral draft survived in its own slot; reopening incognito restores it.
+  await page.getByRole('button', { name: 'New incognito chat' }).click();
+  await expect(page.locator('#chat-message')).toHaveValue('hold this ephemeral text');
 });
