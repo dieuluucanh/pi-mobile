@@ -1,6 +1,6 @@
 # ADR 0005: Transport peer policy and secret lifetime
 
-- **Status:** Proposed
+- **Status:** Accepted (owner disposition recorded 2026-12-28; `docs/acceptance/family-chat.md` Entry 20)
 - **Date:** 2026-12-22
 - **Owners:** F2 transport (`packages/storage/src/transport`), F2 provider policy
   (`packages/core/src/endpoints`, `packages/core/src/transport`), Web and mobile compositions

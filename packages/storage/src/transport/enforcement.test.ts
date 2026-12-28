@@ -207,6 +207,17 @@ const UNUSED_VERIFIER: PeerVerifier = {
   },
 };
 
+/** Allows a literal HTTP row while still proving the verifier was consulted. */
+const LITERAL_VERIFIER: PeerVerifier = {
+  capabilities: () => ['tls'],
+  async verify(request) {
+    if (request.kind === 'url-literal') {
+      return { satisfiedBy: 'url-literal', address: request.hostname };
+    }
+    return { satisfiedBy: 'tls', hostname: request.hostname };
+  },
+};
+
 interface RunOptions {
   readonly provider: ProviderDocument;
   readonly driver: ConnectionDriver;
@@ -413,7 +424,7 @@ describe('transport enforcement against the fake provider', () => {
       const events = await runPipeline({
         provider: record,
         driver,
-        verifier: UNUSED_VERIFIER,
+        verifier: LITERAL_VERIFIER,
         timers,
       });
 
@@ -450,7 +461,7 @@ describe('transport enforcement against the fake provider', () => {
               throw new Error('a literal address must not resolve');
             },
           }),
-          verifier: UNUSED_VERIFIER,
+          verifier: LITERAL_VERIFIER,
           timers,
         });
 
@@ -596,7 +607,7 @@ describe('transport enforcement against the fake provider', () => {
               throw new Error('a literal address must not resolve');
             },
           }),
-          verifier: UNUSED_VERIFIER,
+          verifier: LITERAL_VERIFIER,
           timers: new ManualTimers(),
           requestUrl: `${baseUrl}/v1/chat/completions?scenario=${scenario}`,
         });
@@ -651,7 +662,7 @@ describe('transport enforcement against the fake provider', () => {
             throw new Error('a literal address must not resolve');
           },
         }),
-        verifier: UNUSED_VERIFIER,
+        verifier: LITERAL_VERIFIER,
         timers,
         requestUrl: `${baseUrl}/v1/chat/completions?scenario=slow`,
         timeouts: { connectMs: 5000, idleMs: 5000, totalMs: 5000 },
@@ -681,7 +692,7 @@ describe('transport enforcement against the fake provider', () => {
             throw new Error('a literal address must not resolve');
           },
         }),
-        verifier: UNUSED_VERIFIER,
+        verifier: LITERAL_VERIFIER,
         timers: new ManualTimers(),
         signal,
         requestUrl: `${baseUrl}/v1/chat/completions?scenario=slow`,
@@ -711,7 +722,7 @@ describe('transport enforcement against the fake provider', () => {
             throw new Error('a literal address must not resolve');
           },
         }),
-        verifier: UNUSED_VERIFIER,
+        verifier: LITERAL_VERIFIER,
         timers: new ManualTimers(),
         requestUrl: `${baseUrl}/v1/chat/completions?scenario=oversized`,
         maxResponseBytes: 512,
@@ -736,7 +747,7 @@ describe('transport enforcement against the fake provider', () => {
               throw new Error('a literal address must not resolve');
             },
           }),
-          verifier: UNUSED_VERIFIER,
+          verifier: LITERAL_VERIFIER,
           timers: new ManualTimers(),
           requestUrl: `${baseUrl}/v1/chat/completions?scenario=${status}`,
           headers: {
@@ -775,7 +786,7 @@ describe('transport enforcement against the fake provider', () => {
             throw new Error('a literal address must not resolve');
           },
         }),
-        verifier: UNUSED_VERIFIER,
+        verifier: LITERAL_VERIFIER,
         timers: new ManualTimers(),
         requestUrl: `${baseUrl}/v1/chat/completions?scenario=mid-stream-close`,
       });
@@ -803,7 +814,7 @@ describe('transport enforcement against the fake provider', () => {
             throw new Error('a literal address must not resolve');
           },
         }),
-        verifier: UNUSED_VERIFIER,
+        verifier: LITERAL_VERIFIER,
         timers: new ManualTimers(),
         requestUrl: `${baseUrl}/v1/chat/completions?scenario=malformed`,
       });
@@ -830,7 +841,7 @@ describe('transport enforcement against the fake provider', () => {
       const first = await runPipeline({
         provider: providerFor(baseUrl, false),
         driver: nodeDriver,
-        verifier: UNUSED_VERIFIER,
+        verifier: LITERAL_VERIFIER,
         timers: new ManualTimers(),
       });
       expect(textDeltas(first)).toEqual(['Héllo ', '😀 → done']);
@@ -839,7 +850,7 @@ describe('transport enforcement against the fake provider', () => {
       await runPipeline({
         provider: providerFor('http://example.com', false),
         driver: deniedDriver,
-        verifier: UNUSED_VERIFIER,
+        verifier: LITERAL_VERIFIER,
         timers: new ManualTimers(),
       });
       expect(calls()).toBe(0);
@@ -878,7 +889,7 @@ describe('transport enforcement against the fake provider', () => {
       const second = await runPipeline({
         provider: providerFor(baseUrl, false),
         driver: nodeDriver,
-        verifier: UNUSED_VERIFIER,
+        verifier: LITERAL_VERIFIER,
         timers: new ManualTimers(),
       });
       expect(textDeltas(second)).toEqual(['Héllo ', '😀 → done']);

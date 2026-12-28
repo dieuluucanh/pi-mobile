@@ -42,6 +42,9 @@ export function createExpoPeerVerifier(runtime: ExpoPeerRuntime = {}): PeerVerif
       if (request.scheme === 'http' && runtime.cleartextPermitted === false) {
         throw new PeerVerificationError(createTransportError('PlatformBlocked'));
       }
+      if (request.kind === 'url-literal') {
+        return { satisfiedBy: 'url-literal', address: request.hostname };
+      }
       return { satisfiedBy: 'tls', hostname: request.hostname };
     },
   };

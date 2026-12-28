@@ -1,6 +1,6 @@
 # ADR 0007: Project identity inside the Workspace boundary
 
-- **Status:** Proposed
+- **Status:** Accepted (owner disposition recorded 2026-12-28; `docs/acceptance/family-chat.md` Entry 20)
 - **Date:** 2026-12-26
 - **Owners:** F0 contracts (`packages/core/src/contracts`), F1 storage
   (`packages/storage/src/store`, `packages/storage/src/schema.ts`), Web/mobile compositions
@@ -129,11 +129,10 @@ capability/persistence fields).
 
 ## Approval
 
-**None recorded.** This ADR is **Proposed**. No human approval is implied by its existence, a
-passing test or check, or any plan or Builder document. Adoption requires the repository owner to
-record a disposition (approve / reject / amend) in `docs/acceptance/family-chat.md`. Because it
-changes shared documents, the review must cover the schema, parser, migration, known paths, public
-exports, fixtures, exports and previously shipped catalog/config documents together.
+**Recorded:** Approved by the repository owner as proposed on 2026-12-28; see
+`docs/acceptance/family-chat.md` Entry 20. Implementation must still make the schema, parser,
+migration, known paths, public exports, fixtures, exports and previously shipped catalog/config
+documents agree together, with its own reproduction and evidence.
 
 ## Alternatives not taken
 

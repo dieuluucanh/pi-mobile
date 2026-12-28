@@ -60,10 +60,13 @@ function idleSignal(): AbortSignalLike {
   };
 }
 
-const UNUSED_VERIFIER: PeerVerifier = {
+const LITERAL_VERIFIER: PeerVerifier = {
   capabilities: () => ['tls'],
-  async verify(): Promise<never> {
-    throw new Error('the literal-address row must not call the peer verifier');
+  async verify(request) {
+    if (request.kind === 'url-literal') {
+      return { satisfiedBy: 'url-literal', address: request.hostname };
+    }
+    return { satisfiedBy: 'tls', hostname: request.hostname };
   },
 };
 
@@ -122,7 +125,7 @@ async function collect(
     },
     {
       driver,
-      verifier: UNUSED_VERIFIER,
+      verifier: LITERAL_VERIFIER,
       timers: TIMERS,
       timeouts: { connectMs: 2000, idleMs: 1000, totalMs: 10000 },
       limits: {

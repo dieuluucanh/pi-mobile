@@ -15,6 +15,7 @@
  * cap, timeout and refusal.
  */
 import { fetch as platformFetch } from 'expo/fetch';
+import { Platform } from 'react-native';
 
 import {
   CHAT_TRANSPORT_LIMITS,
@@ -74,14 +75,27 @@ function hostTimers(): TimerPort {
   };
 }
 
+/**
+ * Explicit native cleartext posture shared by the driver, verifier and checks.
+ *
+ * `app.json` carries the scoped iOS `NSAllowsLocalNetworking` exception and no
+ * Android cleartext flag, so Android keeps its default release posture
+ * (cleartext blocked). The verifier refuses HTTP before dispatch on Android;
+ * iOS keeps the explicit LAN opt-in policy and warning.
+ */
+function mobileCleartextPermitted(): boolean {
+  return Platform.OS === 'ios';
+}
+
 /** Compose the mobile transport ports. Nothing is sent until a caller asks. */
 export function createMobileTransport(): MobileTransport {
   // SAFETY: `expo/fetch` is the streaming fetch the shell must inject; the
   // storage driver declares only the response/init surface it actually reads.
   const fetchImpl = platformFetch as unknown as ExpoFetchLike<AbortSignal>;
-  const runtime = createExpoProviderCheckRuntime<AbortSignal>({ fetch: fetchImpl });
-  const driver = createExpoConnectionDriver<AbortSignal>({ fetch: fetchImpl });
-  const verifier = createExpoPeerVerifier();
+  const cleartextPermitted = mobileCleartextPermitted();
+  const verifier = createExpoPeerVerifier({ cleartextPermitted });
+  const runtime = createExpoProviderCheckRuntime<AbortSignal>({ fetch: fetchImpl, verifier });
+  const driver = createExpoConnectionDriver<AbortSignal>({ fetch: fetchImpl, cleartextPermitted });
   const timers = hostTimers();
   return {
     driver,

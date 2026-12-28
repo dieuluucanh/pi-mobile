@@ -1,6 +1,6 @@
 # ADR 0010: Bounded provider-hosted web search and citations (M4 scope)
 
-- **Status:** Proposed
+- **Status:** Proposed — scope/bounds/consent/audit disposition approved 2026-12-28; first provider/protocol pending owner naming (`docs/acceptance/family-chat.md` Entry 20)
 - **Date:** 2026-12-26
 - **Owners:** F0 core (`packages/core/src/contracts/config.ts`, `packages/core/src/transport`,
   `packages/core/src/use-cases`), F2 transport (`packages/storage/src/transport`), memory/audit
@@ -100,11 +100,10 @@ persisted citations; usefulness review with scope honesty).
 
 ## Approval
 
-**None recorded.** This ADR is **Proposed**. No human approval is implied by its existence, a
-passing test or check, or any plan or Builder document (including R1's H2 acceptance of "bounded
-search" in principle — that predates and does not settle this scope). The owner records a
-disposition, **naming the first approved provider/protocol** or refusing the capability, in
-`docs/acceptance/family-chat.md`.
+**Partially recorded:** On 2026-12-28 the repository owner approved the scope, bounds, consent,
+audit and incognito-disabled recommendation as proposed (see `docs/acceptance/family-chat.md`
+Entry 20). The owner has **not yet named the first approved provider/protocol**; until that naming
+is recorded, plan steps 23–25 remain blocked and this ADR is not fully accepted.
 
 ## Alternatives not taken
 

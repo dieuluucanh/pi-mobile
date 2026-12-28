@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   PROVIDER_PROBE_MAX_MODELS,
+  createTransportError,
   type ModelDocument,
   type ProviderCheckRequest,
   type ProviderCredentials,
@@ -9,6 +10,10 @@ import {
   type TransportRequest,
 } from '@pi-mobile/core';
 
+import type { PeerVerifier } from './peer.js';
+import { createWebPeerVerifier } from './web-peer.js';
+import { createExpoPeerVerifier } from './expo-peer.js';
+import { createNodePeerVerifier } from './node-peer.js';
 import {
   PROVIDER_PROBE_MAX_RESPONSE_BYTES,
   PROVIDER_TEST_MAX_RESPONSE_BYTES,
@@ -185,9 +190,31 @@ function recorder(
   };
 }
 
+function testVerifier(): PeerVerifier {
+  return {
+    capabilities: () => ['tls', 'connected-address'],
+    async verify(request) {
+      if (request.kind === 'tls') {
+        return { satisfiedBy: 'tls', hostname: request.hostname };
+      }
+      if (request.kind === 'url-literal') {
+        return { satisfiedBy: 'url-literal', address: request.hostname };
+      }
+      return { satisfiedBy: 'connected-address', hostname: request.hostname, address: '127.0.0.1' };
+    },
+  };
+}
+
+async function settle(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) {
+    await Promise.resolve();
+  }
+}
+
 function runtime(
   fetch: ProviderCheckFetch,
   timer = fakeTimer(),
+  verifier: PeerVerifier = testVerifier(),
 ): {
   runtime: ProviderCheckRuntime;
   timer: FakeTimer;
@@ -200,6 +227,7 @@ function runtime(
     runtime: {
       fetch,
       timer: timer.timer,
+      verifier,
       createAbortController: () => {
         // A controller whose signal is driven by the same fake signal.
         const fake = fakeSignal();
@@ -233,7 +261,7 @@ describe('provider check transport', () => {
     });
     expect(record.calls).toHaveLength(1);
     expect(record.calls[0]?.init.method).toBe('POST');
-    expect(record.calls[0]?.init.redirect).toBe('error');
+    expect(record.calls[0]?.init.redirect).toBe('manual');
     expect(timer.pending()).toBe(0);
   });
 
@@ -283,6 +311,8 @@ describe('provider check transport', () => {
     const timer = fakeTimer();
     const { runtime: checkRuntime } = runtime(record.fetch, timer);
     const pending = createProviderCheckTransport(checkRuntime).check(checkRequest());
+    await settle();
+    expect(record.calls).toHaveLength(1);
     timer.fireAll();
     const outcome = await pending;
 
@@ -306,6 +336,8 @@ describe('provider check transport', () => {
     const pending = createProviderCheckTransport(checkRuntime).check(
       checkRequest({ signal: caller.signal as unknown as AbortSignal }),
     );
+    await settle();
+    expect(record.calls).toHaveLength(1);
     caller.abort();
     const outcome = await pending;
 
@@ -338,6 +370,164 @@ describe('provider check transport', () => {
     if (outcome.ok) {
       expect(outcome.terminalError?.code).toBe('MalformedStream');
     }
+  });
+
+  it('refuses a denied endpoint before dispatch', async () => {
+    const record = recorder(async () => response(200, [sseOk]));
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderCheckTransport(checkRuntime).check(
+      checkRequest({ provider: providerDocument({ baseUrl: 'http://169.254.169.254/latest' }) }),
+    );
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('EndpointDenied') });
+    expect(record.calls).toHaveLength(0);
+  });
+
+  it('refuses LAN HTTP without consent before dispatch', async () => {
+    const record = recorder(async () => response(200, [sseOk]));
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderCheckTransport(checkRuntime).check(
+      checkRequest({ provider: providerDocument({ baseUrl: 'http://192.168.1.10:1234' }) }),
+    );
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('EndpointDenied') });
+    expect(record.calls).toHaveLength(0);
+  });
+
+  it('refuses a redirect with a typed RedirectRefused and never reads the body', async () => {
+    const record = recorder(async () => response(307, [sseOk]));
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderCheckTransport(checkRuntime).check(checkRequest());
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('RedirectRefused') });
+    expect(record.calls).toHaveLength(1);
+    expect(record.calls[0]?.init.redirect).toBe('manual');
+  });
+
+  it('refuses Web mixed content before dispatch for a literal HTTP endpoint', async () => {
+    const record = recorder(async () => response(200, [sseOk]));
+    const { runtime: checkRuntime } = runtime(
+      record.fetch,
+      fakeTimer(),
+      createWebPeerVerifier({ secureContext: true }),
+    );
+    const outcome = await createProviderCheckTransport(checkRuntime).check(
+      checkRequest({ provider: providerDocument({ baseUrl: 'http://127.0.0.1:1234' }) }),
+    );
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('MixedContent') });
+    expect(record.calls).toHaveLength(0);
+  });
+
+  it('refuses Expo cleartext-blocked literal HTTP before dispatch', async () => {
+    const record = recorder(async () => response(200, [sseOk]));
+    const { runtime: checkRuntime } = runtime(
+      record.fetch,
+      fakeTimer(),
+      createExpoPeerVerifier({ cleartextPermitted: false }),
+    );
+    const outcome = await createProviderCheckTransport(checkRuntime).check(
+      checkRequest({ provider: providerDocument({ baseUrl: 'http://127.0.0.1:1234' }) }),
+    );
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('PlatformBlocked') });
+    expect(record.calls).toHaveLength(0);
+  });
+
+  it('refuses HTTPS when the Node verifier has no TLS capability', async () => {
+    const record = recorder(async () => response(200, [sseOk]));
+    const noTls: PeerVerifier = {
+      capabilities: () => [],
+      async verify(): Promise<never> {
+        throw new Error('must not be called');
+      },
+    };
+    const { runtime: checkRuntime } = runtime(record.fetch, fakeTimer(), noTls);
+    const outcome = await createProviderCheckTransport(checkRuntime).check(checkRequest());
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('PeerUnverifiable') });
+    expect(record.calls).toHaveLength(0);
+  });
+
+  it('consults the verifier for a consented LAN literal and keeps the warning origin', async () => {
+    const record = recorder(async () => response(200, [sseOk]));
+    const calls: string[] = [];
+    const verifier: PeerVerifier = {
+      capabilities: () => ['tls'],
+      async verify(request) {
+        calls.push(request.kind);
+        return { satisfiedBy: 'url-literal', address: request.hostname };
+      },
+    };
+    const { runtime: checkRuntime } = runtime(record.fetch, fakeTimer(), verifier);
+    const outcome = await createProviderCheckTransport(checkRuntime).check(
+      checkRequest({
+        provider: providerDocument({
+          baseUrl: 'http://192.168.1.10:1234',
+          allowLanHttp: true,
+        }),
+      }),
+    );
+
+    expect(outcome).toMatchObject({ ok: true, status: 200, origin: 'http://192.168.1.10:1234' });
+    expect(calls).toEqual(['url-literal']);
+    expect(record.calls).toHaveLength(1);
+  });
+
+  it('reports the classifier canonical origin and never puts a key in the query string', async () => {
+    const record = recorder(async () => response(200, [sseOk]));
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderCheckTransport(checkRuntime).check(
+      checkRequest({
+        provider: providerDocument({
+          baseUrl: 'https://API.OpenAI.COM.:443/v1?key=secret-should-drop#fragment',
+        }),
+      }),
+    );
+
+    expect(outcome).toMatchObject({ ok: true, status: 200, origin: 'https://api.openai.com' });
+    expect(record.calls[0]?.url).toBe('https://api.openai.com/v1/chat/completions');
+    expect(record.calls[0]?.url).not.toContain('secret-should-drop');
+    expect(record.calls[0]?.url).not.toContain('?');
+    expect(record.calls[0]?.init.headers['authorization']).toBe('Bearer fake-key');
+    expect(JSON.stringify(outcome)).not.toContain('fake-key');
+  });
+
+  it('times out during the peer check before dispatch', async () => {
+    const record = recorder(async () => response(200, [sseOk]));
+    const verifier: PeerVerifier = {
+      capabilities: () => ['tls'],
+      verify: () => new Promise<never>(() => undefined),
+    };
+    const timer = fakeTimer();
+    const { runtime: checkRuntime } = runtime(record.fetch, timer, verifier);
+    const pending = createProviderCheckTransport(checkRuntime).check(checkRequest());
+    await settle();
+    timer.fireAll();
+    const outcome = await pending;
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('Timeout') });
+    expect(record.calls).toHaveLength(0);
+    expect(timer.pending()).toBe(0);
+  });
+
+  it('aborts during the peer check before dispatch', async () => {
+    const record = recorder(async () => response(200, [sseOk]));
+    const verifier: PeerVerifier = {
+      capabilities: () => ['tls'],
+      verify: () => new Promise<never>(() => undefined),
+    };
+    const caller = fakeSignal();
+    const { runtime: checkRuntime } = runtime(record.fetch, fakeTimer(), verifier);
+    const pending = createProviderCheckTransport(checkRuntime).check(
+      checkRequest({ signal: caller.signal as unknown as AbortSignal }),
+    );
+    await settle();
+    caller.abort();
+    const outcome = await pending;
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('Aborted') });
+    expect(record.calls).toHaveLength(0);
   });
 });
 
@@ -439,12 +629,15 @@ describe('provider metadata transport', () => {
       credentials,
       signal: fakeSignal().signal as unknown as AbortSignal,
     });
+    await settle();
+    expect(record.calls).toHaveLength(1);
     timer.fireAll();
     const outcome = await pending;
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) {
       expect(outcome.error.code).toBe('Timeout');
     }
+    expect(record.calls).toHaveLength(1);
   });
 
   it('maps a non-200 metadata status without parsing a body', async () => {
@@ -468,5 +661,123 @@ describe('provider metadata transport', () => {
     });
     expect(record.calls[0]?.init.method).toBe('GET');
     expect(record.calls[0]?.init.body).toBeUndefined();
+  });
+
+  it('refuses a denied metadata endpoint before dispatch', async () => {
+    const record = recorder(async () => response(200, [textBytes('{"data":[]}')]));
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderMetadataTransport(checkRuntime).fetchModels({
+      provider: providerDocument({ baseUrl: 'http://169.254.169.254/latest' }),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('EndpointDenied') });
+    expect(record.calls).toHaveLength(0);
+  });
+
+  it('refuses a metadata redirect without reading the body', async () => {
+    const record = recorder(async () => response(302, [metadataJson]));
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderMetadataTransport(checkRuntime).fetchModels({
+      provider: providerDocument(),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('RedirectRefused') });
+    expect(record.calls).toHaveLength(1);
+    expect(record.calls[0]?.init.redirect).toBe('manual');
+  });
+
+  it('refuses Web mixed content before dispatch on metadata', async () => {
+    const record = recorder(async () => response(200, [metadataJson]));
+    const { runtime: checkRuntime } = runtime(
+      record.fetch,
+      fakeTimer(),
+      createWebPeerVerifier({ secureContext: true }),
+    );
+    const outcome = await createProviderMetadataTransport(checkRuntime).fetchModels({
+      provider: providerDocument({ baseUrl: 'http://127.0.0.1:1234' }),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('MixedContent') });
+    expect(record.calls).toHaveLength(0);
+  });
+
+  it('refuses Expo cleartext-blocked metadata before dispatch', async () => {
+    const record = recorder(async () => response(200, [metadataJson]));
+    const { runtime: checkRuntime } = runtime(
+      record.fetch,
+      fakeTimer(),
+      createExpoPeerVerifier({ cleartextPermitted: false }),
+    );
+    const outcome = await createProviderMetadataTransport(checkRuntime).fetchModels({
+      provider: providerDocument({ baseUrl: 'http://127.0.0.1:1234' }),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('PlatformBlocked') });
+    expect(record.calls).toHaveLength(0);
+  });
+
+  it('refuses metadata when the Node verifier has no TLS capability', async () => {
+    const record = recorder(async () => response(200, [metadataJson]));
+    const noTls: PeerVerifier = {
+      capabilities: () => [],
+      async verify(): Promise<never> {
+        throw new Error('must not be called');
+      },
+    };
+    const { runtime: checkRuntime } = runtime(record.fetch, fakeTimer(), noTls);
+    const outcome = await createProviderMetadataTransport(checkRuntime).fetchModels({
+      provider: providerDocument(),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+
+    expect(outcome).toEqual({ ok: false, error: createTransportError('PeerUnverifiable') });
+    expect(record.calls).toHaveLength(0);
+  });
+
+  it('drops base URL query/fragment, keeps the canonical origin and auth header for metadata', async () => {
+    const record = recorder(async () => response(200, [textBytes('{"data":[]}')]));
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderMetadataTransport(checkRuntime).fetchModels({
+      provider: providerDocument({
+        baseUrl: 'https://API.OpenAI.COM.:443/v1?key=secret-should-drop#fragment',
+      }),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+
+    expect(outcome).toMatchObject({ ok: true, status: 200, origin: 'https://api.openai.com' });
+    expect(record.calls[0]?.url).toBe('https://api.openai.com/v1/models');
+    expect(record.calls[0]?.url).not.toContain('secret-should-drop');
+    expect(record.calls[0]?.init.headers['authorization']).toBe('Bearer fake-key');
+    expect(JSON.stringify(outcome)).not.toContain('fake-key');
+  });
+
+  it('uses the Node verifier directly for HTTPS metadata without a TLS bypass', async () => {
+    const record = recorder(async () => response(200, [textBytes('{"data":[]}')]));
+    const verifier = createNodePeerVerifier({
+      resolve: async () => {
+        throw new Error('TLS evidence must not resolve a name');
+      },
+      connect: async () => {
+        throw new Error('TLS evidence must not open a socket');
+      },
+    });
+    const { runtime: checkRuntime } = runtime(record.fetch, fakeTimer(), verifier);
+    const outcome = await createProviderMetadataTransport(checkRuntime).fetchModels({
+      provider: providerDocument(),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(outcome).toMatchObject({ ok: true, status: 200 });
+    expect(record.calls).toHaveLength(1);
   });
 });

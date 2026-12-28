@@ -257,13 +257,23 @@ describe('classification x runtime matrix', () => {
   });
 });
 
-describe('literal-IP URLs need no verifier capability', () => {
-  it('pins a loopback literal even when the verifier could do more', async () => {
-    const fake = fakeVerifier(['tls', 'connected-address']);
+describe('literal-IP URLs consult the verifier before dispatch', () => {
+  it('asks the verifier for url-literal evidence on loopback HTTP', async () => {
+    const fake = fakeVerifier(['tls', 'connected-address'], (request) => ({
+      satisfiedBy: 'url-literal',
+      address: request.hostname,
+    }));
     const result = await decide('http://127.0.0.1:1234', false, fake.verifier);
 
     expect(evidence(result)).toEqual({ satisfiedBy: 'url-literal', address: '127.0.0.1' });
-    expect(fake.calls).toEqual([]);
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]).toMatchObject({
+      url: 'http://127.0.0.1:1234/v1/models',
+      scheme: 'http',
+      hostname: '127.0.0.1',
+      port: 1234,
+      kind: 'url-literal',
+    });
   });
 
   it('pins a consented private literal without resolving a name', async () => {
@@ -273,6 +283,33 @@ describe('literal-IP URLs need no verifier capability', () => {
     expect(evidence(result)).toEqual({ satisfiedBy: 'url-literal', address: '192.168.1.10' });
     expect(log.resolves).toEqual([]);
     expect(log.connects).toEqual([]);
+  });
+
+  it('refuses Web mixed content for a literal HTTP peer before dispatch', async () => {
+    const result = await decide(
+      'http://127.0.0.1:1234',
+      false,
+      createWebPeerVerifier({ secureContext: true }),
+    );
+    expect(outcome(result)).toBe('MixedContent');
+  });
+
+  it('refuses Expo cleartext-blocked literal HTTP before dispatch', async () => {
+    const result = await decide(
+      'http://127.0.0.1:1234',
+      false,
+      createExpoPeerVerifier({ cleartextPermitted: false }),
+    );
+    expect(outcome(result)).toBe('PlatformBlocked');
+  });
+
+  it('refuses url-literal evidence for a different address', async () => {
+    const fake = fakeVerifier(['tls'], () => ({
+      satisfiedBy: 'url-literal',
+      address: '10.0.0.1',
+    }));
+    const result = await decide('http://127.0.0.1:1234', false, fake.verifier);
+    expect(outcome(result)).toBe('PeerUnverifiable');
   });
 });
 

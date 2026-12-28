@@ -1,6 +1,6 @@
 # ADR 0011: Hosting — zero-cost origin isolation and the credential model
 
-- **Status:** Proposed
+- **Status:** Proposed — Cloudflare Pages isolated-origin target and credential model approved 2026-12-28; pre-publication verification checklist pending (`docs/acceptance/family-chat.md` Entry 20)
 - **Date:** 2026-12-26
 - **Owners:** Repository owner (publication is a human action); release tooling
   (`apps/web/vite.config.ts`, `apps/web/`, `.github/workflows/`), F2 transport origin policy
@@ -112,11 +112,13 @@ evidence).
 
 ## Approval
 
-**None recorded.** This ADR is **Proposed**. No human approval is implied by its existence, a
-passing test or check, or any plan or Builder document. The owner records a disposition —
-naming/verifying the target per Decision 1, choosing the isolated-app-origin recommendation or an
-alternative, and approving the credential policy — in `docs/acceptance/family-chat.md`, and again at
-H2/H3 before any release (plan steps 31–32).
+**Recorded in part:** On 2026-12-28 the repository owner selected **Cloudflare Pages** for the
+isolated app origin under the owner-controlled account (handle `dieuluucanh`; personal address not
+copied into the repository), approved deployment base `/`, the isolated-origin model and credential
+policy as recommended (see `docs/acceptance/family-chat.md` Entry 20). The Decision 1 verification
+checklist — exact project name/origin, repository ownership/visibility/publication rights,
+same-origin content, current terms — remains pending before plan step 29 and the H2/H3 release
+gates (plan steps 31–32). Publication remains a human action.
 
 ## Alternatives not taken
 

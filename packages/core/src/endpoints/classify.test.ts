@@ -335,6 +335,21 @@ describe('classifyEndpoint ordered kinds', () => {
     });
   });
 
+  it('C8 literal display-only case: https://api.example.com stays denied as a connection target', () => {
+    // Offline display-only case for owner disposition: the literal C8 display
+    // example is plain accessible text a UI could show, never an authorization
+    // or a classified origin. The classifier negative test stays intact.
+    const c8LiteralDisplayExample = 'https://api.example.com';
+    expect(c8LiteralDisplayExample).toBe('https://api.example.com');
+    const endpoint = denies(c8LiteralDisplayExample, true);
+    expect(endpoint).toMatchObject({
+      kind: 'specialUse',
+      reason: 'special-use-name',
+      decision: 'deny',
+      origin: null,
+    });
+  });
+
   it('the only displayable URL is the canonical origin', () => {
     const allowed = allows('https://api.openai.com:8443/v1?x=1#fragment');
     expect(allowed.origin).toBe('https://api.openai.com:8443');

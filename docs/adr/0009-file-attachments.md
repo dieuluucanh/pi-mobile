@@ -1,6 +1,6 @@
 # ADR 0009: File attachments — formats, budgets, retention and resend policy
 
-- **Status:** Proposed
+- **Status:** Accepted (owner disposition recorded 2026-12-28; `docs/acceptance/family-chat.md` Entry 20)
 - **Date:** 2026-12-26
 - **Owners:** F0 core (`packages/core/src/chat`, `packages/core/src/transport`,
   `packages/core/src/capability`), F1 storage (`packages/storage/src/store`,
@@ -97,10 +97,10 @@ lifecycle; typed parts and C6 enforcement). Native picker work additionally wait
 
 ## Approval
 
-**None recorded.** This ADR is **Proposed**. No human approval is implied by its existence, a
-passing test or check, or any plan or Builder document. The owner records a disposition
-(approve / reject / amend, item by item) in `docs/acceptance/family-chat.md`; the numeric budgets in
-Decision 2 are explicitly amendable numbers, not defaults that become policy by shipping.
+**Recorded:** Approved by the repository owner as proposed on 2026-12-28, including the proposed
+Decision 2 budgets (5 files, 10 MiB per file, 25 MiB total per message); see
+`docs/acceptance/family-chat.md` Entry 20. Native picker work remains subject to the separately
+approved dependency install, and attachments still require their own implementation evidence.
 
 ## Alternatives not taken
 

@@ -37,7 +37,7 @@ import type { LookupFunction } from 'node:net';
 
 import { createTransportError } from '@pi-mobile/core';
 
-import type { PeerEvidence } from './peer.js';
+import type { PeerEvidence, PeerVerifier } from './peer.js';
 import type {
   ProviderCheckAbortController,
   ProviderCheckFetch,
@@ -363,6 +363,8 @@ export function createNodeConnectionDriver(runtime: NodeDriverRuntime): Connecti
  * scripted fetch and timer instead of using the host ones.
  */
 export interface NodeProviderCheckRuntimeOptions {
+  /** Platform peer verifier carrying explicit runtime flags. */
+  readonly verifier: PeerVerifier;
   readonly fetch?: ProviderCheckFetch;
   readonly timer?: ProviderCheckTimer;
   readonly createAbortController?: () => ProviderCheckAbortController;
@@ -409,11 +411,12 @@ function hostAbortController(): () => ProviderCheckAbortController {
 
 /** The Node Test/Probe runtime: host `fetch`, timers and `AbortController` by default. */
 export function createNodeProviderCheckRuntime(
-  options: NodeProviderCheckRuntimeOptions = {},
+  options: NodeProviderCheckRuntimeOptions,
 ): ProviderCheckRuntime {
   return {
     fetch: options.fetch ?? hostFetch(),
     timer: options.timer ?? hostTimer(),
     createAbortController: options.createAbortController ?? hostAbortController(),
+    verifier: options.verifier,
   };
 }

@@ -10,15 +10,17 @@
  *   address of the socket it connected to. Browsers and React Native expose no
  *   peer address, so only the Node verifier reports this capability.
  *
- * A literal-IP URL needs no verifier capability: the address is the request
- * target, no name resolution happens, and this policy derives the evidence from
- * F0's parsed canonical origin. A named HTTP endpoint that F0 marks
- * `requiresPeerVerification` needs `connected-address`; a runtime without it
- * refuses with `PeerUnverifiable` before anything is sent.
+ * A literal-IP HTTP URL still consults the platform verifier before dispatch:
+ * the verifier checks the runtime's platform flags (Web mixed content, Expo
+ * cleartext policy) and returns `url-literal` evidence carrying the address
+ * that is the request target. A runtime verifier that refuses refuses the
+ * connection; a mismatched address is `PeerUnverifiable`. A named HTTP endpoint
+ * that F0 marks `requiresPeerVerification` needs `connected-address`; a runtime
+ * without it refuses with `PeerUnverifiable` before anything is sent.
  *
  * The policy is pure and offline apart from the injected verifier: it never
  * opens a connection, reads a clock or touches a host global. It decides before
- * send, so a refusal calls neither the verifier nor any server.
+ * send, so a policy refusal calls neither the verifier nor any server.
  */
 
 import {
@@ -50,7 +52,7 @@ export interface PeerVerificationRequest {
   readonly hostname: string;
   readonly port: number | null;
   /** Evidence the policy needs from this verifier. */
-  readonly kind: 'tls' | 'connected-address';
+  readonly kind: 'tls' | 'connected-address' | 'url-literal';
 }
 
 /** The platform peer verifier. It performs only the check it was asked for. */
@@ -168,6 +170,9 @@ function evidenceMatches(evidence: PeerEvidence, request: PeerVerificationReques
   if (request.kind === 'tls') {
     return evidence.satisfiedBy === 'tls' && evidence.hostname === request.hostname;
   }
+  if (request.kind === 'url-literal') {
+    return evidence.satisfiedBy === 'url-literal' && evidence.address === request.hostname;
+  }
   return (
     evidence.satisfiedBy === 'connected-address' &&
     evidence.hostname === request.hostname &&
@@ -204,9 +209,10 @@ async function verify(
  *
  * The F0 classification must be an allow with a canonical origin, and the exact
  * request URL must classify to that same origin under the same LAN consent.
- * HTTPS is satisfied by `tls`; HTTP to a literal IP is satisfied by the URL
- * literal itself; HTTP to a name needs `connected-address`. A missing
- * capability or an unproven claim is `PeerUnverifiable`.
+ * HTTPS is satisfied by `tls`; HTTP to a literal IP is checked by the platform
+ * verifier and satisfied by `url-literal`; HTTP to a name needs
+ * `connected-address`. A missing capability, platform refusal or unproven
+ * claim is refused before dispatch.
  */
 export async function authorizePeerConnection(input: PeerPolicyRequest): Promise<PeerPolicyResult> {
   const { classification, requestUrl, verifier } = input;
@@ -251,13 +257,21 @@ export async function authorizePeerConnection(input: PeerPolicyRequest): Promise
     );
   }
 
-  // HTTP: a literal address is its own evidence on every runtime.
+  // HTTP: a literal address is its own evidence, but the platform verifier is
+  // still consulted first so its runtime flags can refuse before dispatch
+  // (Web mixed content, Expo cleartext policy).
   if (facts.literalAddress !== null) {
-    return {
-      ok: true,
-      origin: facts.origin,
-      evidence: { satisfiedBy: 'url-literal', address: facts.literalAddress },
-    };
+    return verify(
+      verifier,
+      {
+        url: requestUrl,
+        scheme: facts.scheme,
+        hostname: facts.hostname,
+        port: facts.port,
+        kind: 'url-literal',
+      },
+      facts.origin,
+    );
   }
 
   // HTTP to a name. Only `requiresPeerVerification` endpoints may connect, and

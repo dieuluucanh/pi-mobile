@@ -41,6 +41,9 @@ export function createWebPeerVerifier(runtime: WebPeerRuntime = {}): PeerVerifie
       if (request.scheme === 'http' && runtime.secureContext === true) {
         throw new PeerVerificationError(createTransportError('MixedContent'));
       }
+      if (request.kind === 'url-literal') {
+        return { satisfiedBy: 'url-literal', address: request.hostname };
+      }
       return { satisfiedBy: 'tls', hostname: request.hostname };
     },
   };

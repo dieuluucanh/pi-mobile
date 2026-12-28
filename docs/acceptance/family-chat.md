@@ -1884,3 +1884,199 @@ changes remain uncommitted; the index was not altered.
 
 No C1–C10 acceptance, owner decision, native file-export result, physical-device
 result, hosted result or live-provider result is claimed.
+
+---
+
+## Entry 19 — Shared transport enforcement audit across Test, Probe and Send (plan step 27 / checklist 8.1 part 2)
+
+Date: 2026-12-28 (local, SEAST). Run `run-my6l7qic-orchestrator-work`, row 1,
+attempt `row-1-attempt-my6l83ao-1`. Candidate HEAD was
+`f7ddb72db11aa6b43572d0ad962a18add702fd68`. Worktree changes only: nothing was
+staged, committed, amended, reset, stashed, reverted or pushed. The staged index
+and `DIRECTOR.md` (SHA-256
+`8a735d3daf1bdf2b22e4154269b7670f00c535e1fc210a102b79ea7f982f2138`, pinned)
+were untouched by this row.
+
+### Decision / ADR posture
+
+Owner decisions A–E and the dependency-review dispositions remain
+Proposed/unrecorded. ADR 0005 stays Proposed; no new provider policy, preset,
+project schema, attachment flow, model listing, provider web search or
+dependency was added. The audit applied the existing reviewed endpoint, peer,
+TLS, origin, redirect, timeout and byte rules to every implemented operation:
+
+- Test, Probe and Send now share `authorizeTransportRequest`,
+  `authorizePeerConnection` and `authorizeTransportResponse` before any host
+  fetch/driver dispatch; the Test/Probe outcome origin comes from the
+  classifier/policy gate, never a naive URL split.
+- Literal HTTP peers no longer return `url-literal` before consulting the
+  verifier. Web `secureContext` and Expo `cleartextPermitted` refusals
+  (`MixedContent` / `PlatformBlocked`) happen before dispatch, while allowed
+  literal HTTP still returns `url-literal` evidence.
+- Web and mobile shell compositions pass explicit runtime flags to the driver,
+  verifier and Test/Probe runtime. The mobile composition encodes the recorded
+  platform posture: iOS scoped `NSAllowsLocalNetworking` permits local
+  cleartext; Android has no cleartext flag and keeps its blocked default.
+- **Not implemented by design (owner gates remain unrecorded):** List models
+  (gate C), attachments (gate D-files) and provider web search (gate
+  D-search). They are blocked/not implemented, not passed. Local saved-chat
+  search remains a local-only operation with no provider transport.
+
+### Reproduction and fixes
+
+Failing regressions were captured first in `provider-check.test.ts` and
+`peer.test.ts` (9 failures) before the fix: Test/Probe sent to a denied/LAN
+no-consent endpoint, treated 3xx as an ordinary status, built metadata from a
+raw origin, and literal HTTP returned before the verifier. After the shared
+gating and explicit flags were implemented, the focused suite passed:
+`corepack pnpm exec vitest run packages/storage/src/transport packages/core/src/endpoints/classify.test.ts`
+— exit **0**, **12 files / 196 tests**, 2.4 s.
+
+Coverage added and kept:
+
+- Test and Probe refuse denied endpoints, LAN HTTP without consent, redirects,
+  oversize, timeout, cancellation, missing TLS capability and Web/Expo platform
+  blocks before dispatch; auth headers stay in headers, base query/fragment is
+  dropped, and the canonical origin is reported.
+- Actual loopback fake-provider origin: Test streams with recorded header
+  names only (no credential value), Probe maps the 404 error from the real
+  origin and parses metadata from a loopback metadata server, and preflight
+  OPTIONS grants only the app origin/allowed auth headers.
+- Send negative matrix across Web, Expo and Node: cross-origin URL, HTTPS→HTTP
+  downgrade, redirect without body read, oversize byte cap, timeout and
+  mid-stream cancellation; the existing Node fake-provider enforcement suite
+  remains intact.
+- C8 classifier negative test for `https://api.example.com` is retained and an
+  offline display-only case in `classify.test.ts` keeps that literal denied as
+  a connection target while presenting it for owner disposition.
+
+### Changed paths (worktree, uncommitted)
+
+- `packages/storage/src/transport/provider-check.ts`
+- `packages/storage/src/transport/peer.ts`
+- `packages/storage/src/transport/web-peer.ts`
+- `packages/storage/src/transport/expo-peer.ts`
+- `packages/storage/src/transport/node-peer.ts`
+- `packages/storage/src/transport/web-driver.ts`
+- `packages/storage/src/transport/expo-driver.ts`
+- `packages/storage/src/transport/node-driver.ts`
+- `packages/storage/src/transport/provider-check.test.ts`
+- `packages/storage/src/transport/peer.test.ts`
+- `packages/storage/src/transport/enforcement.test.ts`
+- `packages/storage/src/transport/driver-equivalence.test.ts`
+- `packages/storage/src/transport/transport-audit.test.ts` (new)
+- `packages/core/src/endpoints/classify.test.ts`
+- `apps/web/src/lib/transport.ts`
+- `apps/mobile/lib/transport.ts`
+- `docs/acceptance/family-chat.md` (this entry)
+
+### Full serial offline verification (Node v24.22.2, pnpm 10.34.9)
+
+Run serially from the repository root; each command exited on its own:
+
+- `corepack pnpm lint` — exit **0**, **14.4 s**.
+- `corepack pnpm typecheck` — exit **0**, **18.1 s**.
+- `corepack pnpm test` — exit **0**, **9.4 s**; **85 files / 1362 tests passed**.
+- `corepack pnpm check:storage-fixtures` — exit **0**, **5.0 s** (8 entries matched).
+- `corepack pnpm corpus:check` — exit **0**, **6.9 s** (10 workspaces / 500 sessions matched).
+- `corepack pnpm build` — exit **0**, **9.0 s** (464 emitted files; no test-support leak).
+- `corepack pnpm check:dist` — exit **0**, **0.8 s** (464 emitted files).
+- `corepack pnpm --filter @pi-mobile/web test:e2e` — exit **0**, **66.6 s**; **39 Chromium tests passed** (includes provider origin/Test/LAN warning and streamed Stop journeys).
+- `corepack pnpm format:check` — exit **1**, **8.2 s**; flagged the new transport-audit test file (formatted by this row) and the inherited, untouched `apps/mobile/expo-env.d.ts`. After formatting the new file, the re-run exited **1** solely on `apps/mobile/expo-env.d.ts`.
+- `corepack pnpm check:docs` — exit **0**, **3.8 s** (capability matrix unchanged).
+- `corepack pnpm check:repo` — exit **0**, **1.2 s**.
+- `corepack pnpm check:fixtures` — exit **0**, **3.9 s** (85 files / 9 reviewed findings matched).
+- `corepack pnpm check:guards` — exit **0**, **17.9 s** (all disposable probes passed).
+- `corepack pnpm check:purity` — exit **0**, **1.6 s** (all 25 effective-config negatives passed).
+- `corepack pnpm check:process-tree` — exit **0**, **4.2 s**.
+- `corepack pnpm check:expo` — exit **0**, **21.1 s** (config identity and offline Android export, teardown confirmed).
+
+The aggregate verification exit was **1** solely because of the inherited
+`apps/mobile/expo-env.d.ts` formatting failure. No pending, skipped, hung or
+failed check is counted as a pass.
+
+### Migration, privacy and recovery impact
+
+No schema, migration, dependency, manifest, lockfile, lifecycle or generated
+artifact change. No real provider, DNS lookup, remote host, telemetry or secret
+was used; all tests ran offline against loopback fakes and injected fakes. Test
+and Probe errors remain the fixed secret-free transport codes; header values
+are never logged, returned or placed in query strings, and TLS validation is
+never disabled. Platform refusals fail before dispatch without leaking platform
+text. Recovery paths and stored records were untouched.
+
+### Remaining owner/human evidence, next eligible task and non-claims
+
+- **Owner disposition pending:** C8's literal `https://api.example.com` display
+  example (offline display-only case added; classifier denial retained) and
+  live proof on an allowed origin. Not claimed.
+- **Human/device evidence pending:** real Android/iOS cleartext-platform
+  observation and physical-device runs (H4/H5), hosted/live-provider checks
+  (H5/H6), and owner H1–H3 review. No Node shell composition exists; the Node
+  adapters were exercised directly in tests.
+- **Next eligible task:** none ungated remains in the planned sequence.
+  Plan step 28 was already recorded as a pre-feature local rehearsal in
+  Entry 15 (to be repeated after later product work); steps 8–12, 15–20,
+  23–26 and 29 remain blocked on owner decisions B/C/D-files/D-search/E
+  (step 21 also awaits the archive dependency disposition), and steps 30–32
+  follow all product steps or owner-only gates.
+- **Explicit non-claims:** no C1–C10 acceptance, full C8 claim, owner decision,
+  platform/device pass, hosted result, live-provider result or release
+  authorization is claimed.
+
+---
+
+## Entry 20 — Owner dispositions recorded for decisions A–E, dependency review, lock model and C8 literal
+
+Date: 2026-12-28 (local, SEAST). Human owner disposition was received directly from the repository
+owner in the session on 2026-12-28 (owner reply: items 1–5 “go with your recommendations”; item 6
+“use cloudflare pages. use account …”; item 7 “go with your recommendation”; item 8 “no
+biometric/pin now”; item 9 “go with your recommendation”). This entry records that human decision
+and infers nothing from tests, builds or plan text. Candidate HEAD was
+`f7ddb72db11aa6b43572d0ad962a18add702fd68`; the worktree contains the uncommitted step-27 changes
+from run `run-my6l7qic-orchestrator-work` plus this documentation/ADR update. No product code,
+dependency, manifest, lockfile, `.npmrc`, lifecycle grant, generated output or private data was
+changed by this recording.
+
+### Recorded dispositions
+
+| Decision             | Recorded human disposition                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Plan effect                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| A · Web key custody  | **Approved** ADR 0006 as recommended: automatic encrypted web history under an origin-scoped, non-extractable history key separate from the passphrase vault; provider keys default session-only; existing passphrase vaults preserved and never auto-converted; temporary chat warning when storage/policy is unavailable; honest Settings disclosure. This amends ADR 0004; the fresh security review and `threat-model.md` revisit remain required at plan step 31/H2 before release.                                                                                                                                                                     | Unblocks plan step **11**; no new lock key model.                                                                  |
+| B · Project identity | **Approved** ADR 0007 as recommended: Workspace stays the portable security/export boundary; projects live inside it with a forward workspace revision, stable project IDs, default project ID, last-active pointer and per-session membership; one-time default “My chats” project per existing workspace with all data and Pi JSONL preserved; project defaults overlay inside workspace limits; per-chat destination with explicit “Use for new chats”; trusted context provenance and stored assistant identity/version; incognito zero durable writes.                                                                                                  | Unblocks plan steps **8, 10, 11, 12, 17**.                                                                         |
+| C · Provider policy  | **Approved** ADR 0008 items 1–7 as recommended, including canonical destination binding and credential detach, the two credential lifetimes, per-route verified support, versioned presets with Custom OpenAI-compatible at the same level, the discovery sequence, the metadata-only bounded **List models** action (32 KiB / 200 models, user-initiated, no background polling), and capability/wire-ID mapping. **ADR 0005 accepted as written** (item 8). Direct browser routes for paid vendors and live route proof remain subject to explicit per-vendor approval/verification and are not inferred here.                                             | Unblocks plan steps **9, 15, 16, 17, 18**.                                                                         |
+| D-files              | **Approved** ADR 0009 with the proposed budgets and policies: PDF + JPEG first (PNG only after proof; `clip.mp4`/`voice.m4a` blocked or redirected with zero transmission); **≤ 5 files per message, ≤ 10 MiB per file, ≤ 25 MiB total per message** plus encoded-request/device-space limits; encrypted blobs outside JSONL with identity binding, retention, cascade/orphan cleanup and incognito zero artifacts; metadata removal only where guaranteed; explicit user-initiated disclosed resend policy; versioned typed parts and manifest; no provider upload API/public URL without separate approval.                                                | Unblocks plan steps **19, 20** (native picker subject to the approved dependency install).                         |
+| D-search             | **Approved** ADR 0010 scope/bounds/consent/audit recommendation: disabled by default, explicit per-turn consent and disclosure, one provider-hosted path, ≤ 5 queries/60 s/byte limits with hard stops, versioned permission registry with execution policy separate from data, returned-source-bound citations and `citations.md`, minimal redacted audit, **incognito: tool disabled**, prompt-injection posture. **First approved provider/protocol is still not named**, so plan steps 23–25 stay blocked until the owner names it. C10 remains open for sync/preprocessing.                                                                             | Partial — steps **23–25** remain pending the first provider/protocol choice.                                       |
+| E · Hosting          | Owner chose **Cloudflare Pages** as the target for the **isolated app origin** with the owner-controlled Cloudflare account (handle `dieuluucanh`; personal address intentionally not copied into the repository). Deployment base **`/`** for that isolated origin; credential-free GitHub Pages entry not selected. Credential policy and isolated-origin model approved as recommended; publication stays owner-only and never agent-run. Pre-publication owner verification (exact Pages project name/origin, repository visibility/ownership, publication rights, same-origin content, current terms/limits) remains pending before plan step 29/31–32. | Partial — step **26** base/target known; step **29** and release gates **31–32** await the verification checklist. |
+| Dependencies         | **Approved as recommended:** `fflate` (run `fflate` version resolved at the single reviewed install; MIT, no scripts), `expo-document-picker` (SDK 54 exact pin resolved at the same reviewed install), declare `expo-file-system` at exactly `19.0.24` (already the pinned transitive). Deferrals confirmed: `expo-image-picker` deferred, `expo-local-authentication` deferred; no new Markdown or PWA dependency. The reviewed install has **not run yet**; lockfile stays frozen until it does. Native `support-bundle.zip` file-sharing dependency/path is still not approved; native preview-only gap remains unless separately proposed and approved. | Unblocks plan steps **19, 21** only after the single reviewed install; step 3 disposition complete.                |
+| Lock key model       | **Confirmed: no biometric/PIN key model now.** Existing vault `lock()` / manual lock stands; step 22's delivered manual-lock scope remains and the biometric/PIN gap stays explicitly recorded.                                                                                                                                                                                                                                                                                                                                                                                                                                                              | No new key-model work; step 22 remains as recorded.                                                                |
+| C8 literal display   | **Option A approved:** treat `https://api.example.com` in C8 as an illustrative display string; keep the intentional classifier denial and offline display-only case; live proof on an allowed origin remains owner/H5 evidence and is not claimed. No `DIRECTOR.md` edit.                                                                                                                                                                                                                                                                                                                                                                                   | C8 literal disposition recorded; live allowed-origin proof still pending.                                          |
+
+### Remaining owner inputs (not inferred)
+
+- **D-search:** name the first approved provider/protocol for the provider-hosted search path (or refuse the capability).
+- **E verification before step 29/publication:** exact Cloudflare Pages project name/origin, repository
+  ownership/visibility/publication rights, same-origin sibling content and current hosting terms;
+  plus explicit per-vendor approval for any advertised direct paid browser route.
+- **Native support-bundle.zip export:** decide later whether to commission a separately reviewed native
+  file-sharing dependency/path or accept the recorded preview-only native gap.
+- **Inherited formatting ownership:** `apps/mobile/expo-env.d.ts` remains the sole `format:check`
+  failure (inherited, untouched); its ownership/remedy still requires an owner decision.
+- **Human gates H1–H6** (security review, device evidence, live-provider checks, family home-server
+  verification and final C1–C10 disposition) remain later owner actions.
+
+### Commands run (this recording)
+
+`corepack pnpm exec prettier --write docs/acceptance/family-chat.md docs/adr/0004-vault.md docs/adr/0005-transport-peer-policy.md docs/adr/0006-web-key-custody.md docs/adr/0007-project-identity.md docs/adr/0008-provider-policy.md docs/adr/0009-file-attachments.md docs/adr/0010-web-search-scope.md docs/adr/0011-hosting-and-credentials.md docs/dependency-review.md` and `corepack pnpm exec prettier --check …` — exit **0**; `git diff --check` — exit **0**. No product test run is claimed by this documentation recording.
+
+### Migration, privacy and recovery impact
+
+Documentation/decision-record update only: no schema, storage, crypto, transport, dependency or
+runtime behavior changed by this entry. The accepted decisions authorize the later product rows to
+implement their scoped changes; each such row must still record its own reproductions, tests,
+migration/privacy/recovery impact and evidence.
+
+### Explicit non-claims
+
+No C1–C10 acceptance, live-provider/device/hosted result, publication, dependency installation,
+step 29/31–32 release authorization or D-search provider choice is claimed by this entry.

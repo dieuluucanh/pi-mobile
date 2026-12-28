@@ -1,6 +1,6 @@
 # ADR 0008: Provider policy — destination binding, presets, discovery and capabilities
 
-- **Status:** Proposed
+- **Status:** Accepted (items 1–8; owner disposition recorded 2026-12-28; `docs/acceptance/family-chat.md` Entry 20)
 - **Date:** 2026-12-26
 - **Owners:** F2 provider policy (`packages/core/src/providers`, `packages/core/src/endpoints`,
   `packages/core/src/capability`), F2 transport (`packages/storage/src/transport`), Web/mobile
@@ -129,12 +129,10 @@ the injected two-origin failing tests.)
 
 ## Approval
 
-**None recorded.** This ADR is **Proposed**. No human approval is implied by its existence, a
-passing test or check, or any plan or Builder document. The owner records dispositions item by item
-(items 1–7 independently; item 8 is ADR 0005's status change) in `docs/acceptance/family-chat.md`.
-Vendor guidance links cited at drafting time (OpenAI API-key safety; Anthropic SDK browser default;
-OpenAI/Anthropic model listings) are protocol references, not approvals to use any vendor's keys in
-any client.
+**Recorded:** Approved by the repository owner on 2026-12-28 — items 1–7 as proposed and item 8 as
+accepting ADR 0005 as written; see `docs/acceptance/family-chat.md` Entry 20. Vendor guidance links
+cited at drafting time remain protocol references; direct browser routes for paid vendors and live
+route proof still require explicit per-vendor approval/verification and are not inferred here.
 
 ## Alternatives not taken
 

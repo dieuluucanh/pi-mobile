@@ -12,10 +12,18 @@
  *   `/v1/models` for Anthropic with the configured version header), a 5 s
  *   deadline, a 32 KiB cap and at most 200 models. It never sends inference.
  *
- * All host access is injected (`fetch`, timer and abort-controller factory), so
- * the specs run offline against scripted fakes and no real provider is called.
- * Errors are the secret-free transport codes; header values are never logged
- * or returned.
+ * Test and Probe run through the same shared endpoint/policy gate
+ * (`authorizeTransportRequest`), peer verifier (`authorizePeerConnection`) and
+ * redirect check (`authorizeTransportResponse`) as Send, before the injected
+ * fetch is called. The platform verifier is part of the runtime so literal HTTP
+ * peers cannot bypass Web mixed-content or Expo cleartext refusal, and the
+ * canonical destination origin always comes from the classifier, never the raw
+ * URL or userinfo.
+ *
+ * All host access is injected (`fetch`, verifier, timer and abort-controller
+ * factory), so the specs run offline against scripted fakes and no real
+ * provider is called. Errors are the secret-free transport codes; header values
+ * are never logged or returned.
  */
 
 import {
@@ -29,6 +37,7 @@ import {
   buildOpenAiResponsesRequest,
   classifyEndpoint,
   createTransportError,
+  normalizeProviderEndpoint,
   type ProviderCheckOutcome,
   type ProviderCheckRequest,
   type ProviderCheckTransport,
@@ -43,6 +52,9 @@ import {
   type TransportError,
   PROVIDER_PROBE_MAX_MODELS,
 } from '@pi-mobile/core';
+
+import { authorizePeerConnection, type PeerVerifier } from './peer.js';
+import { authorizeTransportRequest, authorizeTransportResponse } from './policy.js';
 
 export type { ProviderCheckTransport, ProviderMetadataTransport } from '@pi-mobile/core';
 
@@ -108,7 +120,7 @@ export interface ProviderCheckFetchInit {
   readonly body?: string;
   readonly signal: ProviderCheckAbortSignal;
   /** Redirects are refused rather than followed. */
-  readonly redirect: 'error';
+  readonly redirect: 'manual';
 }
 
 export type ProviderCheckFetch = (
@@ -121,6 +133,8 @@ export interface ProviderCheckRuntime {
   readonly fetch: ProviderCheckFetch;
   readonly timer: ProviderCheckTimer;
   readonly createAbortController: () => ProviderCheckAbortController;
+  /** Platform peer verifier carrying explicit runtime flags. */
+  readonly verifier: PeerVerifier;
 }
 
 interface BuiltRequest {
@@ -139,30 +153,36 @@ function unsupportedProtocol(): BuildResult {
 
 function buildStreamingRequest(input: ProviderCheckRequest): BuildResult {
   const { request, credentials } = input;
-  switch (request.provider.api) {
-    case 'openai-completions': {
-      const built = buildOpenAiCompletionsRequest(request, credentials);
-      return {
-        ok: true,
-        value: { url: built.url, headers: built.headers, body: JSON.stringify(built.body) },
-      };
+  try {
+    switch (request.provider.api) {
+      case 'openai-completions': {
+        const built = buildOpenAiCompletionsRequest(request, credentials);
+        return {
+          ok: true,
+          value: { url: built.url, headers: built.headers, body: JSON.stringify(built.body) },
+        };
+      }
+      case 'openai-responses': {
+        const built = buildOpenAiResponsesRequest(request, credentials);
+        return {
+          ok: true,
+          value: { url: built.url, headers: built.headers, body: JSON.stringify(built.body) },
+        };
+      }
+      case 'anthropic-messages': {
+        const built = buildAnthropicMessagesRequest(request, credentials);
+        return {
+          ok: true,
+          value: { url: built.url, headers: built.headers, body: JSON.stringify(built.body) },
+        };
+      }
+      default:
+        return unsupportedProtocol();
     }
-    case 'openai-responses': {
-      const built = buildOpenAiResponsesRequest(request, credentials);
-      return {
-        ok: true,
-        value: { url: built.url, headers: built.headers, body: JSON.stringify(built.body) },
-      };
-    }
-    case 'anthropic-messages': {
-      const built = buildAnthropicMessagesRequest(request, credentials);
-      return {
-        ok: true,
-        value: { url: built.url, headers: built.headers, body: JSON.stringify(built.body) },
-      };
-    }
-    default:
-      return unsupportedProtocol();
+  } catch {
+    // An invalid endpoint is refused by the offline classifier before this
+    // point; a builder refusal still surfaces as a typed secret-free denial.
+    return { ok: false, error: createTransportError('EndpointDenied') };
   }
 }
 
@@ -182,51 +202,6 @@ function createDecoder(protocol: ProviderProtocol): StreamDecoder | null {
     default:
       return null;
   }
-}
-
-/** The canonical origin of a URL string, without path, query or fragment. */
-function originOf(url: string): string {
-  const schemeEnd = url.indexOf('://');
-  if (schemeEnd <= 0) {
-    return '';
-  }
-  const after = url.slice(schemeEnd + 3);
-  const pathStart = after.search(/[/?#]/);
-  const authority = pathStart === -1 ? after : after.slice(0, pathStart);
-  return `${url.slice(0, schemeEnd)}://${authority}`;
-}
-
-/**
- * Split a base URL into its raw authority and normalized path segments.
- * Query and fragment are dropped; `..` never climbs above the authority.
- */
-function baseParts(
-  baseUrl: string,
-): { readonly origin: string; readonly segments: string[] } | null {
-  const schemeEnd = baseUrl.indexOf('://');
-  if (schemeEnd <= 0) {
-    return null;
-  }
-  const scheme = baseUrl.slice(0, schemeEnd);
-  const after = baseUrl.slice(schemeEnd + 3);
-  const pathStart = after.search(/[/?#]/);
-  const authority = pathStart === -1 ? after : after.slice(0, pathStart);
-  if (authority.length === 0) {
-    return null;
-  }
-  const rawPath = pathStart === -1 ? '' : (after.slice(pathStart).split(/[?#]/, 1)[0] ?? '');
-  const segments: string[] = [];
-  for (const segment of rawPath.split('/')) {
-    if (segment === '' || segment === '.') {
-      continue;
-    }
-    if (segment === '..') {
-      segments.pop();
-      continue;
-    }
-    segments.push(segment);
-  }
-  return { origin: `${scheme}://${authority}`, segments };
 }
 
 /** Read one configured string by case-insensitive own key from headers/options. */
@@ -257,20 +232,31 @@ function providerConfigString(provider: ProviderDocument, name: string): string 
   return undefined;
 }
 
+/**
+ * Build the metadata URL from the canonical origin and the normalized base
+ * path. No raw authority, userinfo, query or fragment participates.
+ */
 function metadataRequest(
   input: ProviderMetadataRequest,
+  origin: string,
 ): { readonly url: string; readonly headers: Record<string, string> } | null {
-  const parts = baseParts(input.provider.baseUrl);
-  if (parts === null) {
-    return null;
+  let path: string;
+  if (input.provider.api === 'anthropic-messages') {
+    path = 'v1/models';
+  } else {
+    const normalized = normalizeProviderEndpoint(input.provider.baseUrl);
+    if (!normalized.ok || !normalized.value.startsWith(origin)) {
+      return null;
+    }
+    const segments = normalized.value
+      .slice(origin.length)
+      .split('/')
+      .filter((segment) => segment.length > 0);
+    if (segments[segments.length - 1] !== 'models') {
+      segments.push('models');
+    }
+    path = segments.join('/');
   }
-  const anthropic = input.provider.api === 'anthropic-messages';
-  const path = anthropic
-    ? 'v1/models'
-    : [
-        ...parts.segments,
-        ...(parts.segments[parts.segments.length - 1] === 'models' ? [] : ['models']),
-      ].join('/');
 
   const headers: Record<string, string> = { accept: 'application/json' };
   for (const name of input.credentials.headerNames) {
@@ -279,13 +265,13 @@ function metadataRequest(
       headers[name] = value;
     }
   }
-  if (anthropic) {
+  if (input.provider.api === 'anthropic-messages') {
     const version = providerConfigString(input.provider, 'anthropic-version');
     if (version !== undefined) {
       headers['anthropic-version'] = version;
     }
   }
-  return { url: `${parts.origin}/${path}`, headers };
+  return { url: `${origin}/${path}`, headers };
 }
 
 type ReadResult =
@@ -342,9 +328,21 @@ function abortError(signal: ProviderCheckAbortSignal, timedOut: boolean): Transp
   return createTransportError('Network');
 }
 
+/** A deadline or caller abort won the race. */
+class InterruptionError extends Error {
+  readonly transportError: TransportError;
+
+  constructor(transportError: TransportError) {
+    super(transportError.message);
+    this.name = 'InterruptionError';
+    this.transportError = transportError;
+  }
+}
+
 interface Deadline {
   readonly signal: ProviderCheckAbortSignal;
   readonly timedOut: () => boolean;
+  readonly interruption: Promise<TransportError>;
   readonly dispose: () => void;
 }
 
@@ -355,22 +353,36 @@ function startDeadline(
 ): Deadline {
   const controller = runtime.createAbortController();
   let timedOut = false;
+  let settled = false;
+  let settle!: (error: TransportError) => void;
+  const interruption = new Promise<TransportError>((resolve) => {
+    settle = resolve;
+  });
+  const interrupt = (error: TransportError): void => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    settle(error);
+    controller.abort(error);
+  };
   const onAbort = (): void => {
-    controller.abort(caller.reason);
+    interrupt(createTransportError('Aborted'));
   };
   if (caller.aborted) {
-    controller.abort(caller.reason);
+    interrupt(createTransportError('Aborted'));
   } else {
     caller.addEventListener('abort', onAbort, { once: true });
   }
   const handle = runtime.timer.setTimeout(() => {
     timedOut = true;
-    controller.abort();
+    interrupt(createTransportError('Timeout'));
   }, deadlineMs);
 
   return {
     signal: controller.signal,
     timedOut: () => timedOut,
+    interruption,
     dispose: () => {
       runtime.timer.clearTimeout(handle);
       caller.removeEventListener('abort', onAbort);
@@ -378,31 +390,141 @@ function startDeadline(
   };
 }
 
+/** Race one async step against the deadline or caller abort. */
+function raceInterruption<T>(work: Promise<T>, deadline: Deadline): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    deadline.interruption.then((error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(new InterruptionError(error));
+    });
+    work.then(
+      (value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        reject(error);
+      },
+    );
+  });
+}
+
+async function cancelBody(body: ProviderCheckBody | null): Promise<void> {
+  if (body === null) {
+    return;
+  }
+  try {
+    await body.getReader().cancel('refused');
+  } catch {
+    // Releasing the body is best effort; the typed refusal is already known.
+  }
+}
+
+/**
+ * Refuse redirects and invalid statuses before reading a body byte.
+ *
+ * A browser manual redirect can arrive as an opaque response with status 0;
+ * that is also refused as a redirect rather than guessed at.
+ */
+function dispatchStatusError(status: number): TransportError | null {
+  if (status === 0) {
+    return createTransportError('RedirectRefused');
+  }
+  const redirect = authorizeTransportResponse(status);
+  if (redirect !== null) {
+    return redirect;
+  }
+  if (!Number.isInteger(status) || status < 100 || status > 599) {
+    return createTransportError('Network');
+  }
+  return null;
+}
+
 async function runCheck(
   runtime: ProviderCheckRuntime,
   input: ProviderCheckRequest,
 ): Promise<ProviderCheckOutcome> {
+  const provider = input.request.provider;
+  const callerSignal = input.request.signal;
+  if (callerSignal.aborted) {
+    return { ok: false, error: createTransportError('Aborted') };
+  }
+
+  // Shared offline endpoint classification paired with this exact provider
+  // record; denied endpoints dispatch nothing.
+  const classification = classifyEndpoint(provider.baseUrl, {
+    allowLanHttp: provider.allowLanHttp === true,
+  });
+  if (classification.decision !== 'allow' || classification.origin === null) {
+    return { ok: false, error: createTransportError('EndpointDenied') };
+  }
+
   const built = buildStreamingRequest(input);
   if (!built.ok) {
     return { ok: false, error: built.error };
   }
-  const origin = originOf(built.value.url);
-  const deadline = startDeadline(runtime, input.request.signal, PROVIDER_TEST_DEADLINE_MS);
+
+  // Shared request policy gate: origin pin, consent pairing, no downgrade.
+  const policy = authorizeTransportRequest({
+    classification,
+    requestUrl: built.value.url,
+    provider,
+  });
+  if (!policy.ok) {
+    return { ok: false, error: policy.error };
+  }
+  const origin = policy.origin;
+
+  const deadline = startDeadline(runtime, callerSignal, PROVIDER_TEST_DEADLINE_MS);
   // Detach the injected fetch from the runtime object: the host `fetch` is a
   // global method and throws an illegal-invocation TypeError when called with
   // the runtime as its receiver.
   const fetchImpl = runtime.fetch;
 
   try {
-    const response = await fetchImpl(built.value.url, {
-      method: 'POST',
-      headers: built.value.headers,
-      body: built.value.body,
-      signal: deadline.signal,
-      redirect: 'error',
-    });
+    const peer = await raceInterruption(
+      authorizePeerConnection({
+        classification,
+        requestUrl: built.value.url,
+        verifier: runtime.verifier,
+      }),
+      deadline,
+    );
+    if (!peer.ok) {
+      return { ok: false, error: peer.error };
+    }
+    if (deadline.signal.aborted) {
+      return { ok: false, error: abortError(deadline.signal, deadline.timedOut()) };
+    }
 
+    const response = await raceInterruption(
+      fetchImpl(built.value.url, {
+        method: 'POST',
+        headers: built.value.headers,
+        body: built.value.body,
+        signal: deadline.signal,
+        redirect: 'manual',
+      }),
+      deadline,
+    );
+    const refused = dispatchStatusError(response.status);
+    if (refused !== null) {
+      await cancelBody(response.body);
+      return { ok: false, error: refused };
+    }
     if (response.status !== 200 || response.body === null) {
+      await cancelBody(response.body);
       return {
         ok: true,
         status: response.status,
@@ -413,11 +535,14 @@ async function runCheck(
       };
     }
 
-    const read = await readCapped(
-      response.body.getReader(),
-      PROVIDER_TEST_MAX_RESPONSE_BYTES,
-      deadline.signal,
-      deadline.timedOut,
+    const read = await raceInterruption(
+      readCapped(
+        response.body.getReader(),
+        PROVIDER_TEST_MAX_RESPONSE_BYTES,
+        deadline.signal,
+        deadline.timedOut,
+      ),
+      deadline,
     );
     if (!read.ok) {
       return { ok: false, error: read.error };
@@ -465,7 +590,10 @@ async function runCheck(
       terminalError,
       cleanEnd: !deadline.signal.aborted && !deadline.timedOut(),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof InterruptionError) {
+      return { ok: false, error: error.transportError };
+    }
     return { ok: false, error: abortError(deadline.signal, deadline.timedOut()) };
   } finally {
     deadline.dispose();
@@ -523,34 +651,75 @@ async function runMetadata(
   runtime: ProviderCheckRuntime,
   input: ProviderMetadataRequest,
 ): Promise<ProviderMetadataOutcome> {
-  const built = metadataRequest(input);
+  if (input.signal.aborted) {
+    return { ok: false, error: createTransportError('Aborted') };
+  }
+  const classification = classifyEndpoint(input.provider.baseUrl, {
+    allowLanHttp: input.provider.allowLanHttp === true,
+  });
+  if (classification.decision !== 'allow' || classification.origin === null) {
+    return { ok: false, error: createTransportError('EndpointDenied') };
+  }
+  const built = metadataRequest(input, classification.origin);
   if (built === null) {
     return { ok: false, error: createTransportError('EndpointDenied') };
   }
-  const classified = classifyEndpoint(input.provider.baseUrl, {
-    allowLanHttp: input.provider.allowLanHttp,
+  const policy = authorizeTransportRequest({
+    classification,
+    requestUrl: built.url,
+    provider: input.provider,
   });
-  const origin = classified.origin ?? originOf(built.url);
+  if (!policy.ok) {
+    return { ok: false, error: policy.error };
+  }
+  const origin = policy.origin;
   const deadline = startDeadline(runtime, input.signal, PROVIDER_PROBE_DEADLINE_MS);
   // See runCheck: the injected fetch is called without a receiver.
   const fetchImpl = runtime.fetch;
 
   try {
-    const response = await fetchImpl(built.url, {
-      method: 'GET',
-      headers: built.headers,
-      signal: deadline.signal,
-      redirect: 'error',
-    });
+    const peer = await raceInterruption(
+      authorizePeerConnection({
+        classification,
+        requestUrl: built.url,
+        verifier: runtime.verifier,
+      }),
+      deadline,
+    );
+    if (!peer.ok) {
+      return { ok: false, error: peer.error };
+    }
+    if (deadline.signal.aborted) {
+      return { ok: false, error: abortError(deadline.signal, deadline.timedOut()) };
+    }
+
+    const response = await raceInterruption(
+      fetchImpl(built.url, {
+        method: 'GET',
+        headers: built.headers,
+        signal: deadline.signal,
+        redirect: 'manual',
+      }),
+      deadline,
+    );
+    const refused = dispatchStatusError(response.status);
+    if (refused !== null) {
+      await cancelBody(response.body);
+      return { ok: false, error: refused };
+    }
     if (response.status !== 200 || response.body === null) {
+      await cancelBody(response.body);
       return { ok: true, status: response.status, origin, models: [] };
     }
 
-    const read = await readCapped(
-      response.body.getReader(),
-      PROVIDER_PROBE_MAX_RESPONSE_BYTES,
-      deadline.signal,
-      deadline.timedOut,
+    const read = await raceInterruption(
+      readCapped(
+        response.body.getReader(),
+        PROVIDER_PROBE_MAX_RESPONSE_BYTES,
+        deadline.signal,
+        deadline.timedOut,
+      ),
+      deadline,
     );
     if (!read.ok) {
       return { ok: false, error: read.error };
@@ -588,7 +757,10 @@ async function runMetadata(
     }
 
     return { ok: true, status: response.status, origin, models };
-  } catch {
+  } catch (error) {
+    if (error instanceof InterruptionError) {
+      return { ok: false, error: error.transportError };
+    }
     return { ok: false, error: abortError(deadline.signal, deadline.timedOut()) };
   } finally {
     deadline.dispose();

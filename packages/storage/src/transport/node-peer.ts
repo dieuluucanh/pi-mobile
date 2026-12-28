@@ -64,6 +64,9 @@ export function createNodePeerVerifier(runtime: NodePeerRuntime): PeerVerifier {
       if (request.kind === 'tls') {
         return { satisfiedBy: 'tls', hostname: request.hostname };
       }
+      if (request.kind === 'url-literal') {
+        return { satisfiedBy: 'url-literal', address: request.hostname };
+      }
 
       let addresses: readonly string[];
       try {

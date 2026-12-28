@@ -1,6 +1,6 @@
 # ADR 0004: Encrypted vault, platform key models and port ownership
 
-- **Status:** Accepted
+- **Status:** Accepted — amended in part by ADR 0006 (Web key custody, owner-approved 2026-12-28)
 - **Date:** 2026-12-13
 - **Owners:** F1 storage (`packages/storage`), F1 Web and mobile compositions
   (`apps/web/src/lib/storage.ts`, `apps/mobile/lib/storage.ts`)

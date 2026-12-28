@@ -70,11 +70,20 @@ function hostTimers(): TimerPort {
   };
 }
 
+/** Explicit page security posture shared by the driver, verifier and checks. */
+function webSecureContext(): boolean {
+  const location = (globalThis as { location?: { protocol?: string } }).location;
+  return location?.protocol === 'https:';
+}
+
 /** Compose the Web transport ports. Nothing is sent until a caller asks. */
 export function createWebTransport(): WebTransport {
-  const runtime = createWebProviderCheckRuntime();
-  const driver = createWebConnectionDriver();
-  const verifier = createWebPeerVerifier();
+  // Explicit runtime flags: the same secure-context flag reaches Send's driver
+  // and Test/Probe's verifier so mixed content is refused before dispatch.
+  const secureContext = webSecureContext();
+  const driver = createWebConnectionDriver({ secureContext });
+  const verifier = createWebPeerVerifier({ secureContext });
+  const runtime = createWebProviderCheckRuntime({ verifier });
   const timers = hostTimers();
   return {
     driver,

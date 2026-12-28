@@ -32,7 +32,7 @@
 
 import { createTransportError } from '@pi-mobile/core';
 
-import type { PeerEvidence } from './peer.js';
+import type { PeerEvidence, PeerVerifier } from './peer.js';
 import type {
   ProviderCheckAbortController,
   ProviderCheckBody,
@@ -334,6 +334,8 @@ export function createExpoConnectionDriver<Signal = unknown>(
  */
 export interface ExpoProviderCheckRuntimeOptions<Signal = unknown> {
   readonly fetch: ExpoFetchLike<Signal>;
+  /** Platform peer verifier with explicit runtime flags. */
+  readonly verifier: PeerVerifier;
   readonly createAbortController?: () => ExpoAbortControllerLike<Signal>;
   readonly timer?: ProviderCheckTimer;
 }
@@ -394,5 +396,6 @@ export function createExpoProviderCheckRuntime<Signal = unknown>(
       // neutral check contract only reads aborted/addEventListener/remove.
       return created as unknown as ProviderCheckAbortController;
     },
+    verifier: options.verifier,
   };
 }

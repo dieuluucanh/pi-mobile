@@ -27,7 +27,7 @@
 
 import { createTransportError } from '@pi-mobile/core';
 
-import type { PeerEvidence } from './peer.js';
+import type { PeerEvidence, PeerVerifier } from './peer.js';
 import type {
   ProviderCheckAbortController,
   ProviderCheckFetch,
@@ -298,6 +298,8 @@ export function createWebConnectionDriver<Signal = unknown>(
  * timer instead of using the host ones.
  */
 export interface WebProviderCheckRuntimeOptions {
+  /** Platform peer verifier with explicit runtime flags. */
+  readonly verifier: PeerVerifier;
   readonly fetch?: ProviderCheckFetch;
   readonly timer?: ProviderCheckTimer;
   readonly createAbortController?: () => ProviderCheckAbortController;
@@ -344,11 +346,12 @@ function hostAbortController(): () => ProviderCheckAbortController {
 
 /** The Web Test/Probe runtime: host `fetch`, timers and `AbortController` by default. */
 export function createWebProviderCheckRuntime(
-  options: WebProviderCheckRuntimeOptions = {},
+  options: WebProviderCheckRuntimeOptions,
 ): ProviderCheckRuntime {
   return {
     fetch: options.fetch ?? hostFetch(),
     timer: options.timer ?? hostTimer(),
     createAbortController: options.createAbortController ?? hostAbortController(),
+    verifier: options.verifier,
   };
 }

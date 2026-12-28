@@ -1,7 +1,11 @@
 # Dependency review packet (plan step 3 / checklist 0.2)
 
-Status: **awaiting owner disposition**. Nothing in this packet is approved, and
-nothing here has been installed. This row changed no manifest, no lockfile, no
+Status: **owner disposition recorded 2026-12-28** (see `docs/acceptance/family-chat.md` Entry 20):
+`fflate` and `expo-document-picker` approved with exact pins to be resolved at the single reviewed
+install, `expo-file-system` `19.0.24` approved as a direct declaration, and the `expo-image-picker`
+/ `expo-local-authentication` deferrals confirmed; no new Markdown/PWA dependency. The reviewed
+install has **not yet run** and the lockfile remains frozen until it does. This original packet
+changed no manifest, no lockfile, no
 `pnpm-workspace.yaml`, no `.npmrc` (none exists and none was created), and ran
 no `pnpm add`/`install`/`fetch`/`view`. It made **no network or registry
 contact of any kind**; every version fact below comes from repository files.

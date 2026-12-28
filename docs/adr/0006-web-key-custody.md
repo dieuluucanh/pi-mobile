@@ -1,6 +1,6 @@
 # ADR 0006: Web key custody — automatic encrypted history beside the passphrase vault
 
-- **Status:** Proposed
+- **Status:** Accepted (owner disposition recorded 2026-12-28; `docs/acceptance/family-chat.md` Entry 20)
 - **Date:** 2026-12-26
 - **Owners:** F1 storage (`packages/storage`), Web composition (`apps/web/src/lib/storage.ts`,
   `apps/web/src/App.tsx`, `apps/web/src/screens/VaultScreen.tsx`), native composition for contrast
@@ -122,14 +122,10 @@ beyond the existing vault lock is later proposed.
 
 ## Approval
 
-**None recorded.** This ADR is **Proposed**. No human approval is implied by its existence, by a
-passing test or check, or by any plan or Builder document. Adoption requires the repository owner to
-record a disposition (approve / reject / amend) in `docs/acceptance/family-chat.md`, together with:
-
-- a fresh H2-style security review of the amendment to Accepted ADR 0004, and
-- a corresponding update to `threat-model.md` (reviewed at plan step 31).
-
-Until then ADR 0004 stays Accepted as written and this document grants no permission to implement.
+**Recorded:** Approved by the repository owner as proposed on 2026-12-28; see
+`docs/acceptance/family-chat.md` Entry 20. The amendment to Accepted ADR 0004 is adopted. The fresh
+H2-style security review of the amendment and the corresponding `threat-model.md` update remain
+required at plan step 31 before any release; this acceptance does not itself grant a release.
 
 ## Alternatives not taken
 
