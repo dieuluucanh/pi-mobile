@@ -1,11 +1,13 @@
-# Protected manual publication workflow for the approved isolated app origin.
+# Automatic publication workflow for the approved isolated app origin.
 #
-# Authored and statically/offline verified only; it has NOT been run. The
-# owner configures GitHub Environment "production" with a required reviewer and
-# deployment branch protection restricted to refs/heads/master before running;
-# a workflow cannot declare reviewers. Cloudflare Pages Direct Upload uses the
-# environment secrets in the final deploy step only, so permissions stay
-# contents: read (no pages: write, no id-token: write).
+# Deploys on every push to master (manual workflow_dispatch is retained for
+# redeploy/rollback drills). The owner configures GitHub Environment
+# "production" with deployment branch protection restricted to
+# refs/heads/master and the CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secrets,
+# and removes required reviewers so pushes deploy without human approval.
+# Cloudflare Pages Direct Upload uses the environment secrets in the final
+# deploy step only, so permissions stay contents: read (no pages: write, no
+# id-token: write).
 #
 # Action pins reuse the exact full commit SHAs recorded in ci.yml. Node and
 # pnpm are pinned to the reviewed toolchain; the Direct Upload CLI is an exact
@@ -13,10 +15,11 @@
 # entry. It is installed in a separate secret-free step into an isolated runner
 # temp prefix, then invoked directly in the only secret-bearing deploy step, so
 # npm resolution/install scripts never run with deployment secrets present.
-# Owner review (plan step 31) is required before running this workflow.
 name: publish
 
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
