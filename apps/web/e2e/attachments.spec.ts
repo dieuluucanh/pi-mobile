@@ -417,6 +417,11 @@ test('supported PDF and JPEG reach the loopback fake provider intact through the
     mimeType: 'application/pdf',
     buffer: PDF_BYTES,
   });
+  // Wait for the first validation to clear `busy` before the second selection,
+  // matching the other multi-select specs (two rapid changes can otherwise be
+  // dropped by ChatScreen's busy guard on a slower CI runner).
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  await expect(page.locator('.attachment-chip').first()).toContainText('Ready');
   await page.locator('#attachment-input').setInputFiles({
     name: 'photo.jpg',
     mimeType: 'image/jpeg',
