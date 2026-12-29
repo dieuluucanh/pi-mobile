@@ -33,10 +33,12 @@ const artifactScript = readText('tooling/check-release-artifact.mjs');
 const ciWorkflow = readText('.github/workflows/ci.yml');
 
 describe('protected publication workflow (plan step 29)', () => {
-  it('is manual-dispatch only, master-guarded and least-privilege with a protected environment', () => {
-    expect(activeWorkflow).toMatch(/^on:\n {2}workflow_dispatch:\n/m);
+  it('deploys automatically on push to master, is master-guarded and least-privilege with a production environment', () => {
+    expect(activeWorkflow).toMatch(
+      /^on:\n {2}push:\n {4}branches: \[master\]\n {2}workflow_dispatch:\n/m,
+    );
     expect(activeWorkflow).not.toMatch(
-      /^\s*(push|pull_request|pull_request_target|schedule|release|workflow_run)\s*:/m,
+      /^\s*(pull_request|pull_request_target|schedule|release|workflow_run)\s*:/m,
     );
     expect(workflow).not.toMatch(/workflow_dispatch:[\s\S]{0,120}?inputs:/);
     expect(activeWorkflow).toMatch(/^permissions:\n {2}contents: read$/m);
