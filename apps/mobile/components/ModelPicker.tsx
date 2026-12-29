@@ -8,9 +8,9 @@
  */
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
-  capabilityDisplay,
   groupModelsByProvider,
   inputModeGate,
+  modelCapabilityDisplay,
   t,
   type ConfigCatalog,
   type ModelDocument,
@@ -45,7 +45,9 @@ export function ModelPicker({ catalog, selected, disabled = false, onSelect }: M
                 selected !== null &&
                 selected.provider === model.provider &&
                 selected.model === model.id;
-              const capability = capabilityDisplay(model);
+              const provider =
+                catalog.providers.find((candidate) => candidate.id === model.provider) ?? null;
+              const capability = modelCapabilityDisplay(provider, model);
               const inputGate = inputModeGate(model);
               return (
                 <Pressable
@@ -63,9 +65,13 @@ export function ModelPicker({ catalog, selected, disabled = false, onSelect }: M
                   <View style={styles.rowMeta}>
                     <Chip>{t(capability.sourceKey)}</Chip>
                     <BodyText muted>
-                      {t('providers.modelContextLabel')}: {capability.contextWindow ?? '-'} ·{' '}
-                      {t('providers.modelOutputLabel')}: {capability.maxOutputTokens ?? '-'}
+                      {t('providers.modelContextLabel')}: {capability.contextWindow ?? '-'} (
+                      {t(capability.contextSourceKey)}) · {t('providers.modelOutputLabel')}:{' '}
+                      {capability.maxOutputTokens ?? '-'} ({t(capability.outputSourceKey)})
                     </BodyText>
+                    {capability.usesAppBudget ? (
+                      <BodyText muted>{t('providers.listUnknownLimits')}</BodyText>
+                    ) : null}
                   </View>
                   {capability.hintKey === null ? null : (
                     <Text accessibilityLiveRegion="polite" style={styles.hint}>

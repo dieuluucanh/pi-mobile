@@ -37,6 +37,11 @@ import { TurnAccumulator, type TurnResult } from '../transport/turn.js';
 import type { SessionPayload, SessionTimestamp } from '../session/payload.js';
 import type { ChatTarget } from './readiness.js';
 
+function isoTimestamp(value: unknown): string | undefined {
+  const date = value instanceof Date ? value : new Date(value as string);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
 /** Which chat and which turn inside it: late events are matched on both. */
 export interface TurnIdentity {
   readonly sessionId: string;
@@ -211,12 +216,17 @@ export class TurnRunner {
       };
     }
 
+    const retrievedAt = isoTimestamp(turn.frozen.now);
     const accumulator =
       turn.accumulator ??
       new TurnAccumulator({
         document,
         now: turn.frozen.now,
         model: { provider: turn.frozen.target.provider.id, model: turn.frozen.target.model.id },
+        citationMetadata: {
+          attribution: turn.frozen.target.provider.name,
+          ...(retrievedAt === undefined ? {} : { retrievedAt }),
+        },
       });
     turn.accumulator = accumulator;
 

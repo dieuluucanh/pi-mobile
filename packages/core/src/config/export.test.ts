@@ -17,7 +17,7 @@ const PERSISTED_SECRET = 'sk-test-not-a-real-secret-4f21';
 
 function catalogFixture(overrides: { readonly name?: string } = {}): ConfigCatalog {
   const result = parseConfigCatalogDocument({
-    schemaVersion: 1,
+    schemaVersion: 2,
     providers: [
       {
         id: 'provider-a',
@@ -64,7 +64,7 @@ describe('exportConfigCatalog', () => {
 
     expect(value.filename).toBe('config.json');
     expect(Object.keys(value.document).sort()).toEqual(['models', 'providers', 'schemaVersion']);
-    expect(value.document.schemaVersion).toBe(1);
+    expect(value.document.schemaVersion).toBe(2);
     expect(value.document.providers).toEqual(catalog.providers);
     expect(value.document.models).toEqual(catalog.models);
     expect(value.document.providers[0]?.headers?.['authorization']).toBe(HEADER_REF);
@@ -136,7 +136,7 @@ describe('exportConfigCatalog', () => {
   });
 
   it('exports an empty catalog cleanly', () => {
-    const empty: ConfigCatalog = { schemaVersion: 1, providers: [], models: [] };
+    const empty: ConfigCatalog = { schemaVersion: 2, providers: [], models: [] };
     const value = exported(exportConfigCatalog(empty));
     expect(value.document).toEqual(empty);
   });

@@ -346,7 +346,6 @@ function boxesIntersect(
 }
 
 async function openChatForAppearance(page: Page, workspaceName: string): Promise<void> {
-  await page.goto('/');
   await createE2eVault(page);
   await openE2eProviders(page);
   await createE2eProvider(page, {
@@ -360,6 +359,7 @@ async function openChatForAppearance(page: Page, workspaceName: string): Promise
   await openE2eWorkspace(page, workspaceName);
   await page.locator('#new-session-use-case').selectOption('general');
   await page.getByRole('button', { name: 'New session' }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
   await expect(page.locator('#chat-message')).toBeVisible();
 }
 
@@ -488,7 +488,10 @@ for (const scheme of ['light', 'dark'] as const) {
 
     // Chromium's user zoom scales every px value the same way an OS text
     // enlargement does for a fixed-px design; nothing may clip or collide.
-    await page.addStyleTag({ content: 'html { zoom: 2; }' });
+    // Set the zoom through CSSOM (the production CSP forbids inline <style>).
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('zoom', '2');
+    });
 
     const composerBox = await page.locator('#chat-message').boundingBox();
     const sendBox = await page.getByRole('button', { name: 'Send' }).boundingBox();

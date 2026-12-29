@@ -43,6 +43,10 @@ const COUNT_SQL: Readonly<Record<string, string>> = {
   memory: 'SELECT COUNT(*) AS count FROM memory',
   provider_catalog: 'SELECT COUNT(*) AS count FROM provider_catalog',
   provider_secrets: 'SELECT COUNT(*) AS count FROM provider_secrets',
+  attachment_manifests: 'SELECT COUNT(*) AS count FROM attachment_manifests',
+  attachment_records: 'SELECT COUNT(*) AS count FROM attachment_records',
+  attachment_blobs: 'SELECT COUNT(*) AS count FROM attachment_blobs',
+  search_audits: 'SELECT COUNT(*) AS count FROM search_audits',
 };
 
 const COLUMN_SQL: Readonly<Record<string, string>> = {
@@ -53,6 +57,10 @@ const COLUMN_SQL: Readonly<Record<string, string>> = {
   memory: 'PRAGMA table_info(memory)',
   provider_catalog: 'PRAGMA table_info(provider_catalog)',
   provider_secrets: 'PRAGMA table_info(provider_secrets)',
+  attachment_manifests: 'PRAGMA table_info(attachment_manifests)',
+  attachment_records: 'PRAGMA table_info(attachment_records)',
+  attachment_blobs: 'PRAGMA table_info(attachment_blobs)',
+  search_audits: 'PRAGMA table_info(search_audits)',
 };
 
 class SQLiteSchemaHarness implements SchemaStore {
@@ -467,7 +475,7 @@ async function dumpIndexedDb(harness: IndexedDBSchemaHarness): Promise<string> {
 }
 
 const SQLITE_V2_TABLES = ['memory', 'meta', 'sessions', 'vault', 'workspaces'];
-const SQLITE_EXPECTED_TABLES = [
+const SQLITE_V3_TABLES = [
   'memory',
   'meta',
   'provider_catalog',
@@ -476,13 +484,83 @@ const SQLITE_EXPECTED_TABLES = [
   'vault',
   'workspaces',
 ];
-const SQLITE_EXPECTED_INDEXES = ['memory_workspace_idx', 'sessions_workspace_idx'];
-const IDB_V2_STORES = ['memory', 'meta', 'sessions', 'vault', 'workspaces'];
-const IDB_EXPECTED_STORES = [
+const SQLITE_V4_TABLES = [
+  'attachment_blobs',
+  'attachment_manifests',
+  'attachment_records',
   'memory',
   'meta',
   'provider_catalog',
   'provider_secrets',
+  'sessions',
+  'vault',
+  'workspaces',
+];
+const SQLITE_EXPECTED_TABLES = [
+  'attachment_blobs',
+  'attachment_manifests',
+  'attachment_records',
+  'memory',
+  'meta',
+  'provider_catalog',
+  'provider_secrets',
+  'search_audits',
+  'sessions',
+  'vault',
+  'workspaces',
+];
+const SQLITE_V3_INDEXES = ['memory_workspace_idx', 'sessions_workspace_idx'];
+const SQLITE_V4_INDEXES = [
+  'attachment_blobs_session_idx',
+  'attachment_blobs_workspace_idx',
+  'attachment_manifests_workspace_idx',
+  'attachment_records_session_idx',
+  'attachment_records_workspace_idx',
+  'memory_workspace_idx',
+  'sessions_workspace_idx',
+];
+const SQLITE_EXPECTED_INDEXES = [
+  'attachment_blobs_session_idx',
+  'attachment_blobs_workspace_idx',
+  'attachment_manifests_workspace_idx',
+  'attachment_records_session_idx',
+  'attachment_records_workspace_idx',
+  'memory_workspace_idx',
+  'search_audits_session_idx',
+  'search_audits_workspace_idx',
+  'sessions_workspace_idx',
+];
+const IDB_V2_STORES = ['memory', 'meta', 'sessions', 'vault', 'workspaces'];
+const IDB_V3_STORES = [
+  'memory',
+  'meta',
+  'provider_catalog',
+  'provider_secrets',
+  'sessions',
+  'vault',
+  'workspaces',
+];
+const IDB_V4_STORES = [
+  'attachment_blobs',
+  'attachment_manifests',
+  'attachment_records',
+  'memory',
+  'meta',
+  'provider_catalog',
+  'provider_secrets',
+  'sessions',
+  'vault',
+  'workspaces',
+];
+const IDB_EXPECTED_STORES = [
+  'attachment_blobs',
+  'attachment_manifests',
+  'attachment_records',
+  'memory',
+  'meta',
+  'provider_catalog',
+  'provider_secrets',
+  'search_audits',
   'sessions',
   'vault',
   'workspaces',
@@ -508,13 +586,15 @@ function tempDatabasePath(): string {
 // ---------------------------------------------------------------------------
 
 describe('schema revision registry', () => {
-  it('declares ordered steps 1, 2 and 3 with the current revision at 3', () => {
-    expect(CURRENT_SUPPORTED_REVISION).toBe(3);
-    expect(SCHEMA_STEPS.map((step) => step.revision)).toEqual([1, 2, 3]);
-    expect(stepsBetween(0, 3).map((step) => step.revision)).toEqual([1, 2, 3]);
+  it('declares ordered steps 1 through 5 with the current revision at 5', () => {
+    expect(CURRENT_SUPPORTED_REVISION).toBe(5);
+    expect(SCHEMA_STEPS.map((step) => step.revision)).toEqual([1, 2, 3, 4, 5]);
+    expect(stepsBetween(0, 5).map((step) => step.revision)).toEqual([1, 2, 3, 4, 5]);
     expect(stepsBetween(1, 2).map((step) => step.revision)).toEqual([2]);
     expect(stepsBetween(2, 3).map((step) => step.revision)).toEqual([3]);
-    expect(stepsBetween(3, 3)).toEqual([]);
+    expect(stepsBetween(3, 4).map((step) => step.revision)).toEqual([4]);
+    expect(stepsBetween(4, 5).map((step) => step.revision)).toEqual([5]);
+    expect(stepsBetween(5, 5)).toEqual([]);
   });
 
   it('never declares a plaintext title, archive or timestamp column', () => {
@@ -538,6 +618,8 @@ describe('schema revision registry', () => {
     expect(parseStoredRevision('1')).toBe(1);
     expect(parseStoredRevision('2')).toBe(2);
     expect(parseStoredRevision('3')).toBe(3);
+    expect(parseStoredRevision('4')).toBe(4);
+    expect(parseStoredRevision('5')).toBe(5);
     for (const raw of ['', '0', '-1', '1.5', '1e1', ' 2', '2 ', '02', 'abc', 'NaN']) {
       expect(() => parseStoredRevision(raw)).toThrow(UnsupportedSchemaVersion);
     }
@@ -545,18 +627,54 @@ describe('schema revision registry', () => {
 
   it('reads a stored revision through a transaction handle', async () => {
     const tx: SchemaTransaction = {
-      readMeta: async () => '3',
+      readMeta: async () => '5',
       writeMeta: async () => {},
       applyStep: async () => {},
     };
-    await expect(readStoredRevision(tx)).resolves.toBe(3);
+    await expect(readStoredRevision(tx)).resolves.toBe(5);
   });
 
   it('refuses a newer target and a downgrade without returning steps', () => {
-    expect(() => stepsBetween(1, 4)).toThrow(UnsupportedSchemaVersion);
-    expect(() => stepsBetween(3, 2)).toThrow(UnsupportedSchemaVersion);
+    expect(() => stepsBetween(1, 6)).toThrow(UnsupportedSchemaVersion);
+    expect(() => stepsBetween(5, 2)).toThrow(UnsupportedSchemaVersion);
     expect(() => stepsBetween(-1, 2)).toThrow(UnsupportedSchemaVersion);
     expect(() => stepsBetween(0, 0)).toThrow(UnsupportedSchemaVersion);
+  });
+
+  it('declares revision 5 identically for SQL and IndexedDB', () => {
+    const step = schemaStep(5);
+    expect(step).toBeDefined();
+    expect(step?.objectStores.map((store) => store.name)).toEqual(['search_audits']);
+    expect(step?.objectStores.map((store) => store.keyPath)).toEqual([
+      ['workspace_id', 'session_id', 'turn_ref'],
+    ]);
+    expect(step?.objectStores.flatMap((store) => store.indexes ?? [])).toEqual([
+      { name: 'workspace_id', keyPath: 'workspace_id' },
+      { name: 'session', keyPath: ['workspace_id', 'session_id'] },
+    ]);
+    const tables = (step?.sql ?? [])
+      .map((sql) => /CREATE TABLE (\w+)\(/.exec(sql)?.[1])
+      .filter((name): name is string => name !== undefined);
+    expect(tables).toEqual(['search_audits']);
+  });
+
+  it('declares revision 4 identically for SQL and IndexedDB', () => {
+    const step = schemaStep(4);
+    expect(step).toBeDefined();
+    expect(step?.objectStores.map((store) => store.name)).toEqual([
+      'attachment_manifests',
+      'attachment_records',
+      'attachment_blobs',
+    ]);
+    expect(step?.objectStores.map((store) => store.keyPath)).toEqual([
+      ['workspace_id', 'session_id'],
+      ['workspace_id', 'session_id', 'attachment_id'],
+      ['workspace_id', 'session_id', 'attachment_id', 'variant'],
+    ]);
+    const tables = (step?.sql ?? [])
+      .map((sql) => /CREATE TABLE (\w+)\(/.exec(sql)?.[1])
+      .filter((name): name is string => name !== undefined);
+    expect(tables).toEqual(['attachment_manifests', 'attachment_records', 'attachment_blobs']);
   });
 
   it('declares revision 3 identically for SQL and IndexedDB', () => {
@@ -582,18 +700,18 @@ describe('schema revision registry', () => {
 // ---------------------------------------------------------------------------
 
 describe('schema migration on the SQLite harness', () => {
-  it('fresh open initializes revision 3 in one transaction and survives reopen', async () => {
+  it('fresh open initializes revision 5 in one transaction and survives reopen', async () => {
     const path = tempDatabasePath();
     const first = SQLiteSchemaHarness.open(path);
-    await expect(openSchema(first)).resolves.toBe(3);
-    expect(first.revision()).toBe('3');
+    await expect(openSchema(first)).resolves.toBe(5);
+    expect(first.revision()).toBe('5');
     expect(first.tableNames()).toEqual(SQLITE_EXPECTED_TABLES);
     expect(first.indexNames()).toEqual(SQLITE_EXPECTED_INDEXES);
     first.close();
 
     const reopened = SQLiteSchemaHarness.open(path);
-    await expect(openSchema(reopened)).resolves.toBe(3);
-    expect(reopened.revision()).toBe('3');
+    await expect(openSchema(reopened)).resolves.toBe(5);
+    expect(reopened.revision()).toBe('5');
     expect(reopened.tableNames()).toEqual(SQLITE_EXPECTED_TABLES);
     reopened.close();
   });
@@ -638,8 +756,8 @@ describe('schema migration on the SQLite harness', () => {
     await expect(migrate(harness, 3)).resolves.toBe(3);
 
     expect(harness.revision()).toBe('3');
-    expect(harness.tableNames()).toEqual(SQLITE_EXPECTED_TABLES);
-    expect(harness.indexNames()).toEqual(SQLITE_EXPECTED_INDEXES);
+    expect(harness.tableNames()).toEqual(SQLITE_V3_TABLES);
+    expect(harness.indexNames()).toEqual(SQLITE_V3_INDEXES);
     // Before/after canonical row hashes are equal: every row survived verbatim.
     expect(dataRowHashes(harness.db)).toEqual(before);
     expect(harness.count('workspaces')).toBe(1);
@@ -722,16 +840,16 @@ describe('schema migration on the SQLite harness', () => {
     harness.close();
   });
 
-  it('refuses revision 4 with no partial read or change', async () => {
+  it('refuses revision 6 with no partial read or change', async () => {
     const harness = SQLiteSchemaHarness.open();
     await openSchema(harness);
     const before = harness.tableNames();
 
-    await expect(migrate(harness, 4)).rejects.toBeInstanceOf(UnsupportedSchemaVersion);
-    expect(harness.revision()).toBe('3');
+    await expect(migrate(harness, 6)).rejects.toBeInstanceOf(UnsupportedSchemaVersion);
+    expect(harness.revision()).toBe('5');
     expect(harness.tableNames()).toEqual(before);
 
-    harness.setRevision('4');
+    harness.setRevision('6');
     await expect(openSchema(harness)).rejects.toBeInstanceOf(UnsupportedSchemaVersion);
     expect(harness.tableNames()).toEqual(before);
     harness.close();
@@ -742,7 +860,7 @@ describe('schema migration on the SQLite harness', () => {
     await openSchema(harness);
 
     await expect(migrate(harness, 1)).rejects.toBeInstanceOf(UnsupportedSchemaVersion);
-    expect(harness.revision()).toBe('3');
+    expect(harness.revision()).toBe('5');
 
     for (const raw of ['0', '-1', '1.5', 'abc']) {
       harness.setRevision(raw);
@@ -761,13 +879,98 @@ describe('schema migration on the SQLite harness', () => {
     await expect(migrate(harness, 3)).resolves.toBe(3);
 
     expect(harness.revision()).toBe('3');
-    expect(harness.tableNames()).toEqual(SQLITE_EXPECTED_TABLES);
-    expect(harness.indexNames()).toEqual(SQLITE_EXPECTED_INDEXES);
+    expect(harness.tableNames()).toEqual(SQLITE_V3_TABLES);
+    expect(harness.indexNames()).toEqual(SQLITE_V3_INDEXES);
     expect(harness.count('workspaces')).toBe(1);
     expect(harness.count('sessions')).toBe(1);
     expect(harness.count('vault')).toBe(1);
     expect(harness.count('provider_catalog')).toBe(0);
     expect(harness.count('provider_secrets')).toBe(0);
+    harness.close();
+  });
+
+  it('3 -> 4 adds the attachment tables as its own transaction and preserves every row', async () => {
+    const harness = SQLiteSchemaHarness.open();
+    await createAtRevision(harness, 3);
+    harness.seedV1Rows();
+    expect(harness.tableNames()).toEqual(SQLITE_V3_TABLES);
+
+    await expect(migrate(harness, 4)).resolves.toBe(4);
+
+    expect(harness.revision()).toBe('4');
+    expect(harness.tableNames()).toEqual(SQLITE_V4_TABLES);
+    expect(harness.indexNames()).toEqual(SQLITE_V4_INDEXES);
+    expect(harness.count('workspaces')).toBe(1);
+    expect(harness.count('sessions')).toBe(1);
+    expect(harness.count('vault')).toBe(1);
+    expect(harness.count('attachment_manifests')).toBe(0);
+    expect(harness.count('attachment_records')).toBe(0);
+    expect(harness.count('attachment_blobs')).toBe(0);
+    harness.close();
+  });
+
+  it('4 -> 5 adds the search-audit table as its own transaction and preserves every row', async () => {
+    const harness = SQLiteSchemaHarness.open();
+    await createAtRevision(harness, 4);
+    harness.seedV1Rows();
+    expect(harness.tableNames()).toEqual(SQLITE_V4_TABLES);
+
+    await expect(migrate(harness, 5)).resolves.toBe(5);
+
+    expect(harness.revision()).toBe('5');
+    expect(harness.tableNames()).toEqual(SQLITE_EXPECTED_TABLES);
+    expect(harness.indexNames()).toEqual(SQLITE_EXPECTED_INDEXES);
+    expect(harness.count('workspaces')).toBe(1);
+    expect(harness.count('sessions')).toBe(1);
+    expect(harness.count('vault')).toBe(1);
+    expect(harness.count('search_audits')).toBe(0);
+    harness.close();
+  });
+
+  it('a failing revision 5 step rolls back to an intact revision 4', async () => {
+    const harness = SQLiteSchemaHarness.open(undefined, {
+      failOnSql: 'CREATE INDEX search_audits_session_idx',
+    });
+    await createAtRevision(harness, 4);
+    harness.seedV1Rows();
+
+    await expect(migrate(harness, 5)).rejects.toThrow('injected schema step failure');
+
+    expect(harness.revision()).toBe('4');
+    expect(harness.tableNames()).not.toContain('search_audits');
+    expect(harness.count('workspaces')).toBe(1);
+    expect(harness.count('sessions')).toBe(1);
+    harness.close();
+  });
+
+  it('stores only opaque search-audit ids and ciphertext envelopes in revision 5', async () => {
+    const harness = SQLiteSchemaHarness.open();
+    await openSchema(harness);
+    expect(harness.columns('search_audits')).toEqual([
+      'workspace_id',
+      'session_id',
+      'turn_ref',
+      'nonce',
+      'ciphertext',
+      'tag',
+      'revision',
+    ]);
+    harness.close();
+  });
+
+  it('a failing revision 4 step rolls back to an intact revision 3', async () => {
+    const harness = SQLiteSchemaHarness.open(undefined, {
+      failOnSql: 'CREATE TABLE attachment_blobs',
+    });
+    await createAtRevision(harness, 3);
+    harness.seedV1Rows();
+
+    await expect(migrate(harness, 4)).rejects.toThrow('injected schema step failure');
+
+    expect(harness.revision()).toBe('3');
+    expect(harness.tableNames()).toEqual(SQLITE_V3_TABLES);
+    expect(harness.count('workspaces')).toBe(1);
+    expect(harness.count('sessions')).toBe(1);
     harness.close();
   });
 
@@ -784,6 +987,39 @@ describe('schema migration on the SQLite harness', () => {
     expect(harness.tableNames()).toEqual(SQLITE_V2_TABLES);
     expect(harness.count('workspaces')).toBe(1);
     expect(harness.count('sessions')).toBe(1);
+    harness.close();
+  });
+
+  it('stores only opaque attachment ids, fixed variants and ciphertext envelopes in revision 4', async () => {
+    const harness = SQLiteSchemaHarness.open();
+    await openSchema(harness);
+    expect(harness.columns('attachment_manifests')).toEqual([
+      'workspace_id',
+      'session_id',
+      'nonce',
+      'ciphertext',
+      'tag',
+      'revision',
+    ]);
+    expect(harness.columns('attachment_records')).toEqual([
+      'workspace_id',
+      'session_id',
+      'attachment_id',
+      'nonce',
+      'ciphertext',
+      'tag',
+      'revision',
+    ]);
+    expect(harness.columns('attachment_blobs')).toEqual([
+      'workspace_id',
+      'session_id',
+      'attachment_id',
+      'variant',
+      'nonce',
+      'ciphertext',
+      'tag',
+      'revision',
+    ]);
     harness.close();
   });
 
@@ -844,21 +1080,25 @@ describe('schema migration on the SQLite harness', () => {
 // ---------------------------------------------------------------------------
 
 describe('schema migration on the IndexedDB harness', () => {
-  it('fresh open at version 3 creates every v1, v2 and v3 store/index and survives reopen', async () => {
+  it('fresh open at version 5 creates every v1..v5 store/index and survives reopen', async () => {
     const harness = new IndexedDBSchemaHarness();
-    await harness.openAt(3);
-    expect(harness.version).toBe(3);
-    expect(await harness.readRevision()).toBe('3');
+    await harness.openAt(5);
+    expect(harness.version).toBe(5);
+    expect(await harness.readRevision()).toBe('5');
     expect(harness.storeNames()).toEqual(IDB_EXPECTED_STORES);
     expect(harness.indexNames('sessions')).toEqual(['workspace_id']);
     expect(harness.indexNames('memory')).toEqual(['workspace_id']);
     expect(harness.indexNames('provider_catalog')).toEqual([]);
     expect(harness.indexNames('provider_secrets')).toEqual([]);
+    expect(harness.indexNames('attachment_manifests')).toEqual(['workspace_id']);
+    expect(harness.indexNames('attachment_records')).toEqual(['session', 'workspace_id']);
+    expect(harness.indexNames('attachment_blobs')).toEqual(['session', 'workspace_id']);
+    expect(harness.indexNames('search_audits')).toEqual(['session', 'workspace_id']);
     harness.close();
 
-    await harness.openAt(3);
-    expect(harness.version).toBe(3);
-    expect(await harness.readRevision()).toBe('3');
+    await harness.openAt(5);
+    expect(harness.version).toBe(5);
+    expect(await harness.readRevision()).toBe('5');
     expect(harness.storeNames()).toEqual(IDB_EXPECTED_STORES);
     harness.close();
   });
@@ -960,14 +1200,14 @@ describe('schema migration on the IndexedDB harness', () => {
     harness.close();
   });
 
-  it('refuses revision 4 with no partial read or change', async () => {
+  it('refuses revision 6 with no partial read or change', async () => {
     const harness = new IndexedDBSchemaHarness();
-    await harness.openAt(3);
+    await harness.openAt(5);
     await harness.put('workspaces', { workspace_id: 'ws-1', revision: 1 });
 
-    await expect(harness.openAt(4)).rejects.toBeInstanceOf(UnsupportedSchemaVersion);
-    expect(harness.version).toBe(3);
-    expect(await harness.readRevision()).toBe('3');
+    await expect(harness.openAt(6)).rejects.toBeInstanceOf(UnsupportedSchemaVersion);
+    expect(harness.version).toBe(5);
+    expect(await harness.readRevision()).toBe('5');
     expect(await harness.count('workspaces')).toBe(1);
     harness.close();
   });
@@ -981,7 +1221,7 @@ describe('schema migration on the IndexedDB harness', () => {
     await harness.openAt(3);
     expect(harness.version).toBe(3);
     expect(await harness.readRevision()).toBe('3');
-    expect(harness.storeNames()).toEqual(IDB_EXPECTED_STORES);
+    expect(harness.storeNames()).toEqual(IDB_V3_STORES);
     expect(harness.indexNames('provider_catalog')).toEqual([]);
     expect(harness.indexNames('provider_secrets')).toEqual([]);
     expect(await harness.count('workspaces')).toBe(1);
@@ -1005,15 +1245,49 @@ describe('schema migration on the IndexedDB harness', () => {
     harness.close();
   });
 
-  it('refuses a downgrade (VersionError) and an invalid stored revision', async () => {
+  it('3 -> 4 adds the attachment stores and indexes while preserving rows', async () => {
     const harness = new IndexedDBSchemaHarness();
     await harness.openAt(3);
+    await harness.put('workspaces', { workspace_id: 'ws-1', revision: 1 });
+    harness.close();
+
+    await harness.openAt(4);
+    expect(harness.version).toBe(4);
+    expect(await harness.readRevision()).toBe('4');
+    expect(harness.storeNames()).toEqual(IDB_V4_STORES);
+    expect(harness.indexNames('attachment_records')).toEqual(['session', 'workspace_id']);
+    expect(await harness.count('workspaces')).toBe(1);
+    expect(await harness.count('attachment_manifests')).toBe(0);
+    expect(await harness.count('attachment_records')).toBe(0);
+    expect(await harness.count('attachment_blobs')).toBe(0);
+    harness.close();
+  });
+
+  it('4 -> 5 adds the search_audits store and indexes while preserving rows', async () => {
+    const harness = new IndexedDBSchemaHarness();
+    await harness.openAt(4);
+    await harness.put('workspaces', { workspace_id: 'ws-1', revision: 1 });
+    harness.close();
+
+    await harness.openAt(5);
+    expect(harness.version).toBe(5);
+    expect(await harness.readRevision()).toBe('5');
+    expect(harness.storeNames()).toEqual(IDB_EXPECTED_STORES);
+    expect(harness.indexNames('search_audits')).toEqual(['session', 'workspace_id']);
+    expect(await harness.count('workspaces')).toBe(1);
+    expect(await harness.count('search_audits')).toBe(0);
+    harness.close();
+  });
+
+  it('refuses a downgrade (VersionError) and an invalid stored revision', async () => {
+    const harness = new IndexedDBSchemaHarness();
+    await harness.openAt(5);
 
     await expect(harness.openAt(2)).rejects.toBeInstanceOf(UnsupportedSchemaVersion);
     harness.close();
     await expect(harness.openRaw(2)).rejects.toMatchObject({ name: 'VersionError' });
 
-    await harness.openAt(3);
+    await harness.openAt(5);
     for (const raw of ['0', '-1', '1.5', 'abc']) {
       await harness.writeRevision(raw);
       expect(() => parseStoredRevision(raw)).toThrow(UnsupportedSchemaVersion);

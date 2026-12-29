@@ -23,6 +23,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { AAD_DOMAIN, encodeAad } from '../adapters/crypto/aad.js';
 import type { RandomSource } from '../adapters/crypto/shared.js';
 import { createWebCryptoCryptoPort, createWebCryptoKdfPort } from '../adapters/crypto/webcrypto.js';
+import { createWebHistoryKeyStore, WEB_HISTORY_KEY_HANDLE } from '../adapters/web-history-key.js';
 import {
   VaultLocked,
   VaultUnavailable,
@@ -45,6 +46,7 @@ const WORKSPACE_OTHER_ID = '22222222-2222-4222-8222-222222222222';
 const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const MEMORY_ID = 'memory-fixture-1';
 const MEMORY_OTHER_ID = 'memory-fixture-2';
+const PROJECT_ID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const NOW = '2026-01-01T00:00:00.000Z';
 const PASSPHRASE = 'correct horse battery staple';
 const WRONG_PASSPHRASE = 'a completely different passphrase';
@@ -61,6 +63,8 @@ const MARKERS = {
   sessionMessage: 'SESSION-MESSAGE-MARKER-b264',
   memoryBody: 'MEMORY-BODY-MARKER-c375',
   memoryOtherBody: 'MEMORY-OTHER-BODY-MARKER-d486',
+  projectName: 'PROJECT-NAME-MARKER-e597',
+  projectInstructions: 'PROJECT-INSTRUCTIONS-MARKER-f6a8',
 } as const;
 
 const ALL_MARKERS = Object.values(MARKERS);
@@ -134,11 +138,21 @@ interface Harness {
 
 function workspaceDocument(id: string = WORKSPACE_ID): WorkspaceDocument {
   const result = parseWorkspaceDocument({
-    schemaVersion: 1,
+    schemaVersion: 2,
     workspace_id: id,
     name: MARKERS.workspaceName,
     instructions: { agentsMd: MARKERS.agentsMd, notes: MARKERS.notes },
     systemPrompt: MARKERS.systemPrompt,
+    projects: [
+      {
+        id: PROJECT_ID,
+        name: MARKERS.projectName,
+        archived: false,
+        instructions: { agentsMd: MARKERS.projectInstructions, notes: null },
+      },
+    ],
+    defaultProjectId: PROJECT_ID,
+    lastActiveProjectId: PROJECT_ID,
   });
   if (!result.ok) {
     throw new Error('invalid workspace fixture');
@@ -437,6 +451,7 @@ class IndexedDbRawTarget implements RawTarget {
 
 const directory = mkdtempSync(join(tmpdir(), 'pi-raw-records-'));
 let sqliteCounter = 0;
+let historyCounter = 0;
 let idbCounter = 0;
 
 afterAll(() => {
@@ -513,6 +528,16 @@ async function expectNoPlaintextLeak(harness: Harness): Promise<void> {
   for (const marker of ALL_MARKERS) {
     expect(raw, `marker ${marker} leaked into raw storage`).not.toContain(marker);
   }
+  for (const projectMarker of [
+    PROJECT_ID,
+    'defaultProjectId',
+    'lastActiveProjectId',
+    'projectId',
+  ]) {
+    expect(raw, `project metadata ${projectMarker} leaked into raw storage`).not.toContain(
+      projectMarker,
+    );
+  }
 }
 
 async function runRawRecordEvidence(kind: 'sqlite' | 'indexeddb'): Promise<void> {
@@ -557,7 +582,12 @@ async function runRawRecordEvidence(kind: 'sqlite' | 'indexeddb'): Promise<void>
     expect(storedDocument.name).toBe(MARKERS.workspaceName);
     expect(storedDocument.instructions).toEqual(document.instructions);
     expect(storedDocument.systemPrompt).toBe(MARKERS.systemPrompt);
+    expect(storedDocument.projects.map((entry) => entry.name)).toEqual([MARKERS.projectName]);
+    expect(storedDocument.projects[0]?.instructions.agentsMd).toBe(MARKERS.projectInstructions);
+    expect(storedDocument.defaultProjectId).toBe(PROJECT_ID);
+    expect(storedDocument.lastActiveProjectId).toBe(PROJECT_ID);
     expect(storedDocument.sessionIndex.map((entry) => entry.id)).toEqual([SESSION_ID]);
+    expect(storedDocument.sessionIndex[0]?.projectId).toBe(PROJECT_ID);
     expect((await harness.sessions.getSession(WORKSPACE_ID, SESSION_ID)).payload).toBe(payload);
     const memory = await harness.target.readMemory(MEMORY_ID);
     const memoryPlaintext = await vault.decrypt({
@@ -651,6 +681,90 @@ describe('raw record evidence', () => {
 
   it('IndexedDB values carry only ciphertext for workspace, session and memory records', async () => {
     await runRawRecordEvidence('indexeddb');
+  });
+
+  it('history-key IndexedDB keeps a non-extractable key handle and only ciphertext records', async () => {
+    historyCounter += 1;
+    const databaseName = `pi-raw-history-vault-${String(historyCounter)}`;
+    const storeName = `pi-raw-history-store-${String(historyCounter)}`;
+    const random = new CounterRandom();
+    const historyKeys = createWebHistoryKeyStore({
+      factory: indexedDB as unknown as IdbFactoryLike,
+      databaseName,
+      random,
+      newId: () => '77777777-7777-4777-8777-777777777777',
+    });
+    const persistence = new MemoryVaultPersistence();
+    const vault = createVault({
+      crypto: createWebCryptoCryptoPort(random),
+      historyKeys,
+      persistence,
+    });
+    await historyKeys.ensureProfile(WEB_HISTORY_KEY_HANDLE);
+    await vault.create({ keySource: 'history-key', keyHandle: WEB_HISTORY_KEY_HANDLE });
+    const store = createIndexedDbStore({
+      factory: indexedDB as unknown as IdbFactoryLike,
+      name: storeName,
+      vault,
+      encodeAad: (input) => encodeAad({ domain: AAD_DOMAIN, ...input }),
+    });
+    await store.open();
+    try {
+      await store.create(workspaceDocument());
+      await store.createSession({
+        workspaceId: WORKSPACE_ID,
+        sessionId: SESSION_ID,
+        payload: sessionPayload(),
+        now: NOW,
+      });
+      const vaultRows = await new Promise<unknown[]>((resolve, reject) => {
+        const request = indexedDB.open(databaseName);
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('vault', 'readonly');
+          const all = tx.objectStore('vault').getAll();
+          all.onsuccess = () => {
+            db.close();
+            resolve(all.result);
+          };
+          all.onerror = () => reject(all.error);
+        };
+      });
+      const keyRecord = vaultRows.find(
+        (row) =>
+          typeof row === 'object' &&
+          row !== null &&
+          (row as Record<string, unknown>)['vault_id'] === `history-key:${WEB_HISTORY_KEY_HANDLE}`,
+      ) as { readonly key?: { readonly extractable?: boolean } } | undefined;
+      expect(keyRecord?.key?.extractable).toBe(false);
+      // No method returns the raw key; the record only carries the CryptoKey handle.
+      expect(JSON.stringify(Object.keys(keyRecord ?? {}).sort())).not.toContain('raw');
+
+      const productRows = await new Promise<unknown[]>((resolve, reject) => {
+        const request = indexedDB.open(storeName);
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction(['workspaces', 'sessions'], 'readonly');
+          const workspaces = tx.objectStore('workspaces').getAll();
+          const sessions = tx.objectStore('sessions').getAll();
+          tx.oncomplete = () => {
+            db.close();
+            resolve([...workspaces.result, ...sessions.result]);
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      });
+      const raw = renderRaw([...vaultRows, ...productRows]);
+      for (const marker of ALL_MARKERS) {
+        expect(raw).not.toContain(marker);
+      }
+      expect(persistence.envelope).toContain('"keySource":"history-key"');
+      expect(persistence.envelope).not.toContain(MARKERS.workspaceName);
+    } finally {
+      store.close();
+    }
   });
 
   it('a crypto-unavailable port refuses to create instead of storing plaintext', async () => {

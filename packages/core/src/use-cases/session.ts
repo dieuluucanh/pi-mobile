@@ -3,11 +3,18 @@ import {
   resolveConfig,
   type ConfigCatalog,
   type ConfigLayerDocument,
+  type SessionAssistantIdentity,
   type WorkspaceDocument,
 } from '../contracts/index.js';
 import type { MemoryContext } from '../memory/context.js';
-import { appendMessage, createSessionPayload, type SessionPayload } from '../session/index.js';
-import { BUILT_IN_USE_CASES, resolveUseCase, type UseCaseId } from './catalog.js';
+import {
+  SESSION_ASSISTANT_CUSTOM_ID,
+  appendMessage,
+  createSessionPayload,
+  sessionAssistantLabelForIdentity,
+  type SessionPayload,
+} from '../session/index.js';
+import { resolveUseCase, type UseCase, type UseCaseId } from './catalog.js';
 
 /**
  * F1 prompt snapshot for a new chat.
@@ -51,20 +58,22 @@ export const WORKSPACE_DATA_NOTICE =
  * dropped.
  */
 export const UNCONFIGURED_PROVIDER_CATALOG: ConfigCatalog = Object.freeze({
-  schemaVersion: 1 as const,
+  schemaVersion: 2 as const,
   providers: [],
   models: [],
 });
 
 /** Built-in global layer: no overrides. */
-const GLOBAL_LAYER: ConfigLayerDocument = Object.freeze({ schemaVersion: 1 as const });
+const GLOBAL_LAYER: ConfigLayerDocument = Object.freeze({ schemaVersion: 2 as const });
 
 /** Built-in session layer when the caller supplies no override. */
-const EMPTY_SESSION_LAYER: ConfigLayerDocument = Object.freeze({ schemaVersion: 1 as const });
+const EMPTY_SESSION_LAYER: ConfigLayerDocument = Object.freeze({ schemaVersion: 2 as const });
 
 export interface CreateChatSessionInput {
   /** The parsed workspace document; its instructions stay out of the prompt. */
   readonly workspace: WorkspaceDocument;
+  /** Project whose defaults overlay the workspace layer for this chat. */
+  readonly projectId?: string;
   readonly useCaseId: UseCaseId;
   readonly sessionId: string;
   readonly createdAt: Date | string;
@@ -94,6 +103,8 @@ export interface ChatSession {
   readonly sessionId: string;
   readonly workspaceId: string;
   readonly useCaseId: UseCaseId;
+  /** Stored active assistant/profile identity and version. */
+  readonly assistant: SessionAssistantIdentity;
   /** Exact built-in label, or `Custom` for any other active prompt. */
   readonly activeLabel: string;
   /** The prompt snapshot stored for this chat. */
@@ -102,15 +113,9 @@ export interface ChatSession {
   readonly payload: SessionPayload;
 }
 
-function useCaseLayerFor(id: UseCaseId): ConfigLayerDocument {
-  const resolved = resolveUseCase(id);
-  if (!resolved.ok) {
-    // A bad id is a caller/programming error. The id is never echoed.
-    throw new Error('chat session use case is not a built-in');
-  }
-  const useCase = resolved.value;
+function useCaseLayerFor(useCase: UseCase): ConfigLayerDocument {
   return Object.freeze({
-    schemaVersion: 1 as const,
+    schemaVersion: 2 as const,
     useCase: useCase.id,
     profile: useCase.profile.profile_id,
     // `null` contributes nothing, so the workspace prompt still applies;
@@ -124,12 +129,7 @@ function sessionLayerFor(promptOverride: string | undefined): ConfigLayerDocumen
   if (promptOverride === undefined) {
     return EMPTY_SESSION_LAYER;
   }
-  return Object.freeze({ schemaVersion: 1 as const, systemPrompt: promptOverride });
-}
-
-function activeLabelFor(systemPrompt: string): string {
-  const match = BUILT_IN_USE_CASES.find((useCase) => useCase.profile.systemPrompt === systemPrompt);
-  return match === undefined ? CHAT_ACTIVE_LABEL_CUSTOM : match.label;
+  return Object.freeze({ schemaVersion: 2 as const, systemPrompt: promptOverride });
 }
 
 function workspaceDataText(workspace: WorkspaceDocument): string | null {
@@ -173,12 +173,19 @@ export function createChatSession(input: CreateChatSessionInput): ChatSession {
     throw new Error('chat session workspace is not a valid workspace document');
   }
   const workspace = parsedWorkspace.value;
+  const resolvedUseCase = resolveUseCase(input.useCaseId);
+  if (!resolvedUseCase.ok) {
+    // A bad id is a caller/programming error. The id is never echoed.
+    throw new Error('chat session use case is not a built-in');
+  }
+  const useCase = resolvedUseCase.value;
 
   const resolved = resolveConfig({
     workspace,
     catalog: input.catalog,
+    ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
     global: GLOBAL_LAYER,
-    useCase: useCaseLayerFor(input.useCaseId),
+    useCase: useCaseLayerFor(useCase),
     session: sessionLayerFor(input.promptOverride),
   });
   if (!resolved.ok) {
@@ -186,10 +193,18 @@ export function createChatSession(input: CreateChatSessionInput): ChatSession {
   }
   const systemPrompt = resolved.value.systemPrompt ?? '';
 
+  // The active identity is stored with the prompt snapshot: an edited/overridden
+  // prompt is Custom; otherwise the selected built-in profile and its version.
+  const assistant: SessionAssistantIdentity =
+    input.promptOverride === undefined
+      ? Object.freeze({ id: useCase.id, version: useCase.version })
+      : Object.freeze({ id: SESSION_ASSISTANT_CUSTOM_ID, version: 1 });
+
   let payload = createSessionPayload({
     sessionId: input.sessionId,
     workspaceId: workspace.workspace_id,
     createdAt: input.createdAt,
+    assistant,
   });
   if (systemPrompt.length > 0) {
     payload = appendMessage(payload, {
@@ -201,10 +216,12 @@ export function createChatSession(input: CreateChatSessionInput): ChatSession {
   const workspaceData = workspaceDataText(workspace);
   if (workspaceData !== null) {
     // One user-role message, delimited, explicitly framed as workspace data.
+    // Its entry id is recorded as trusted local context, never user authorship.
     payload = appendMessage(payload, {
       role: 'user',
       text: workspaceData,
       now: input.createdAt,
+      context: true,
     });
   }
   // An incognito chat never carries memory context. Otherwise the prebuilt
@@ -214,6 +231,7 @@ export function createChatSession(input: CreateChatSessionInput): ChatSession {
       role: 'user',
       text: input.memory.text,
       now: input.createdAt,
+      context: true,
     });
   }
 
@@ -221,7 +239,8 @@ export function createChatSession(input: CreateChatSessionInput): ChatSession {
     sessionId: input.sessionId,
     workspaceId: workspace.workspace_id,
     useCaseId: input.useCaseId,
-    activeLabel: activeLabelFor(systemPrompt),
+    assistant,
+    activeLabel: sessionAssistantLabelForIdentity(assistant),
     systemPrompt,
     payload,
   });

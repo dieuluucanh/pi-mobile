@@ -8,9 +8,14 @@
  * `./expo` and `./node` entries.
  */
 import type {
+  AttachmentBlobVariant,
+  AttachmentManifest,
+  AttachmentMetadata,
+  AttachmentState,
   ConfigCatalog,
   SessionIndexEntry,
   SecretRef,
+  WebSearchAuditEvent,
   WorkspaceDocument,
 } from '@pi-mobile/core';
 
@@ -147,6 +152,10 @@ export const SESSION_PAGE_SIZE = 50;
 export interface SessionPageRequest {
   readonly offset: number;
   readonly limit: number;
+  /** Restrict the page to sessions inside one project of the workspace. */
+  readonly projectId?: string;
+  /** Defaults to true so archived chats remain discoverable. */
+  readonly includeArchived?: boolean;
 }
 
 export interface SessionPage {
@@ -161,6 +170,10 @@ export interface CreateSessionInput {
   readonly payload: string;
   /** Explicit ISO timestamp; no wall clock is read. */
   readonly now: string;
+  /** Optional project membership; omitted uses the workspace default project. */
+  readonly projectId?: string;
+  /** Canonical provider location key used for this session's transmission. */
+  readonly destination?: string;
 }
 
 export interface SessionRevisionInput {
@@ -182,6 +195,8 @@ export interface SetSessionArchivedInput extends SessionRevisionInput {
 export interface AppendMessageInput extends SessionRevisionInput {
   /** The complete next payload, already encoded through the Pi codec. */
   readonly payload: string;
+  /** Canonical provider location key this turn is transmitted to. */
+  readonly destination?: string;
 }
 
 export interface DeleteSessionInput {
@@ -191,17 +206,32 @@ export interface DeleteSessionInput {
 }
 
 /**
- * Encrypted workspace documents, including the session index.
+ * Encrypted workspace documents, including projects and the session index.
  *
  * Every mutation is optimistic: it takes the revision the caller read and
  * fails with `Conflict` instead of overwriting a newer write. Listing decrypts
- * only the workspace document; no plaintext metadata is stored separately.
+ * only the workspace document; no plaintext project names, pointers or
+ * membership are stored separately. A legacy pre-project document is upgraded
+ * forward once after unlock and persisted atomically at the next revision;
+ * the database structure revision is never used for that transformation.
  */
 export interface WorkspaceRepository {
   create(document: WorkspaceDocument): Promise<StoredWorkspace>;
   get(workspaceId: string): Promise<StoredWorkspace>;
   list(): Promise<readonly StoredWorkspace[]>;
   update(document: WorkspaceDocument, expectedRevision: number): Promise<StoredWorkspace>;
+  /**
+   * Atomically persist a project/workspace update AND delete the named session
+   * rows (used when deleting a project with explicit chat deletion). The
+   * next document must already exclude every named session; every named
+   * session must exist in the current workspace index. Any stale revision,
+   * missing session or write failure rolls the whole operation back.
+   */
+  updateWithSessionDeletions(
+    document: WorkspaceDocument,
+    expectedRevision: number,
+    sessionIds: readonly string[],
+  ): Promise<StoredWorkspace>;
   delete(workspaceId: string, expectedRevision: number): Promise<void>;
 }
 
@@ -326,20 +356,268 @@ export interface ProviderSecretRepository {
 }
 
 // ---------------------------------------------------------------------------
+// Attachments (ADR 0009 / plan step 19)
+// ---------------------------------------------------------------------------
+
+export interface StoredAttachment {
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly metadata: AttachmentMetadata;
+  readonly revision: number;
+}
+
+export interface StoredAttachmentManifest {
+  readonly manifest: AttachmentManifest;
+  readonly revision: number;
+}
+
+export interface PutAttachmentInput {
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly metadata: AttachmentMetadata;
+  readonly original: Uint8Array;
+  readonly thumbnail?: Uint8Array | null;
+  /** Optimistic manifest revision: `null` requires no existing manifest. */
+  readonly expectedManifestRevision: number | null;
+}
+
+export interface StoredAttachmentWrite {
+  readonly attachment: StoredAttachment;
+  readonly manifest: StoredAttachmentManifest;
+}
+
+export interface TransitionAttachmentInput {
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly attachmentId: string;
+  readonly expectedRevision: number;
+  readonly nextState: AttachmentState;
+  /** Explicit instant recorded when entering the `sent` state. */
+  readonly now?: string;
+}
+
+export interface CommitSentAttachmentsInput {
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly attachments: readonly {
+    readonly attachmentId: string;
+    readonly expectedRevision: number;
+  }[];
+  readonly sentAt: string;
+}
+
+export interface CancelDraftAttachmentsInput {
+  readonly workspaceId: string;
+  readonly sessionId: string;
+}
+
+export interface CancelDraftAttachmentInput {
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly attachmentId: string;
+  readonly expectedRevision: number;
+}
+
+export interface AttachmentOrphanCleanupResult {
+  readonly deletedAttachments: number;
+  readonly deletedBlobs: number;
+  readonly deletedManifests: number;
+}
+
+/**
+ * Encrypted attachment bytes, thumbnails, metadata and the versioned portable
+ * manifest, all bound to `(workspace, session, attachment)` identity through
+ * the ADR 0004 AAD discipline. Raw tables hold only opaque ids, the fixed
+ * blob variant token and ciphertext envelopes: no filename, MIME type,
+ * dimension, lifecycle state or bytes are ever plaintext.
+ *
+ * Blobs never enter Pi JSONL. A missing blob row is `NotFound('attachment-blob')`
+ * (the manifest still reports the reference and its state); draft cancel and
+ * orphan cleanup remove records/blobs/manifests, and session/workspace delete
+ * cascades in the same transaction. Incognito is enforced by the shell never
+ * calling this repository.
+ */
+export interface AttachmentRepository {
+  putAttachment(input: PutAttachmentInput): Promise<StoredAttachmentWrite>;
+  getAttachment(
+    workspaceId: string,
+    sessionId: string,
+    attachmentId: string,
+  ): Promise<StoredAttachment>;
+  listAttachments(workspaceId: string, sessionId: string): Promise<readonly StoredAttachment[]>;
+  getManifest(workspaceId: string, sessionId: string): Promise<StoredAttachmentManifest | null>;
+  readBlob(
+    workspaceId: string,
+    sessionId: string,
+    attachmentId: string,
+    variant: AttachmentBlobVariant,
+  ): Promise<Uint8Array>;
+  transitionAttachment(input: TransitionAttachmentInput): Promise<StoredAttachmentWrite>;
+  commitSentAttachments(input: CommitSentAttachmentsInput): Promise<{
+    readonly attachments: readonly StoredAttachment[];
+    readonly manifest: StoredAttachmentManifest;
+  }>;
+  cancelDraftAttachments(input: CancelDraftAttachmentsInput): Promise<{
+    readonly deletedIds: readonly string[];
+    readonly manifest: StoredAttachmentManifest | null;
+  }>;
+  /**
+   * Promptly remove one never-sent draft attachment (record, blobs and its
+   * manifest reference) with the same optimistic revision guard as other
+   * mutations. Historical sent/retained attachments keep their manifest
+   * reference and use `transitionAttachment(..., 'removed')` instead.
+   */
+  cancelDraftAttachment(input: CancelDraftAttachmentInput): Promise<{
+    readonly deletedId: string;
+    readonly manifest: StoredAttachmentManifest | null;
+  }>;
+  deleteSessionAttachments(workspaceId: string, sessionId: string): Promise<void>;
+  cleanupOrphanAttachments(): Promise<AttachmentOrphanCleanupResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Minimal redacted search audit (ADR 0010 / plan step 23)
+// ---------------------------------------------------------------------------
+
+/** One append-only encrypted search-audit record. */
+export interface StoredSearchAudit {
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly event: WebSearchAuditEvent;
+  readonly revision: number;
+}
+
+export interface AppendSearchAuditInput {
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  /** Must be a validated `pi-mobile.search.audit` v1 event. */
+  readonly event: WebSearchAuditEvent;
+}
+
+/**
+ * Append-only encrypted audit records for provider-hosted web search.
+ *
+ * Only validated `pi-mobile.search.audit` v1 events are accepted; the raw
+ * table/store stores opaque workspace/session/turn references plus ciphertext
+ * envelopes, never raw queries, keys, page content or private content.
+ * Records are never updated: deleting a session or workspace (or resetting
+ * the vault) removes them with that owner. Incognito never calls this port.
+ */
+export interface SearchAuditRepository {
+  appendSearchAudit(input: AppendSearchAuditInput): Promise<StoredSearchAudit>;
+  /** List decrypted, revalidated records for one workspace (or one session). */
+  listSearchAudits(workspaceId: string, sessionId?: string): Promise<readonly StoredSearchAudit[]>;
+}
+
+// ---------------------------------------------------------------------------
+// Atomic workspace import (plan step 21)
+// ---------------------------------------------------------------------------
+
+export interface WorkspaceImportBatch {
+  /** Target workspace id; required when any row uses a workspace scope. */
+  readonly workspaceId?: string;
+  /** Create a new workspace or update one against the expected revision. */
+  readonly workspace?: {
+    readonly mode: 'create' | 'update';
+    readonly document: WorkspaceDocument;
+    readonly expectedRevision?: number;
+  };
+  /** New session payloads; each id must already be in the workspace index. */
+  readonly sessions?: readonly {
+    readonly sessionId: string;
+    readonly payload: string;
+  }[];
+  /** New workspace-scoped memory records; ids share one global namespace. */
+  readonly memories?: readonly {
+    readonly memoryId: string;
+    readonly document: string;
+  }[];
+  /** New encrypted attachment records/blobs/manifests (explicit opt-in). */
+  readonly attachments?: readonly {
+    readonly sessionId: string;
+    readonly attachmentId: string;
+    readonly metadata: AttachmentMetadata;
+    readonly original: Uint8Array;
+    readonly thumbnail?: Uint8Array | null;
+  }[];
+  /** Optional catalog merge/replace with its optimistic revision. */
+  readonly catalog?: {
+    readonly catalog: ConfigCatalog;
+    readonly expectedRevision: number | null;
+  };
+}
+
+export interface WorkspaceImportCommitResult {
+  readonly workspace?: StoredWorkspace;
+  readonly sessionIds: readonly string[];
+  readonly memoryIds: readonly string[];
+  readonly attachmentIds: readonly string[];
+  readonly catalog?: StoredProviderCatalog;
+}
+
+/**
+ * One atomic transaction spanning workspace, sessions, memory, attachments
+ * and the provider catalog. Validation, conflict checks and every write run
+ * inside the single store transaction; any failure rolls the whole batch back
+ * and leaves originals unchanged.
+ */
+export interface WorkspaceImportRepository {
+  commitImport(batch: WorkspaceImportBatch): Promise<WorkspaceImportCommitResult>;
+}
+
+// ---------------------------------------------------------------------------
 // Vault
 // ---------------------------------------------------------------------------
 
-export type VaultKeySource = 'passphrase' | 'secure-store';
+export type VaultKeySource = 'passphrase' | 'secure-store' | 'history-key';
 
 export type VaultState = 'new' | 'locked' | 'unlocked';
 
 export type VaultCreateOptions =
   | { readonly keySource: 'passphrase'; readonly passphrase: string }
-  | { readonly keySource: 'secure-store'; readonly keyHandle: string };
+  | { readonly keySource: 'secure-store'; readonly keyHandle: string }
+  | { readonly keySource: 'history-key'; readonly keyHandle: string };
 
 export type VaultUnlockOptions =
   | { readonly keySource: 'passphrase'; readonly passphrase: string }
-  | { readonly keySource: 'secure-store'; readonly keyHandle: string };
+  | { readonly keySource: 'secure-store'; readonly keyHandle: string }
+  | { readonly keySource: 'history-key'; readonly keyHandle: string };
+
+/**
+ * Handle-based AES-256-GCM history key operations (Web origin history key).
+ *
+ * The key itself is never returned or exported: the adapter keeps the
+ * non-extractable WebCrypto handle in IndexedDB and only encrypts/decrypts
+ * through this handle. This key class is cryptographically separate from the
+ * passphrase vault data key and never decrypts durable provider credentials.
+ */
+export interface HistoryKeyProfile {
+  readonly defaultWorkspaceId: string;
+  readonly defaultProjectId: string;
+}
+
+export interface HistoryKeyStore {
+  /** Create the key record once (idempotent and race-safe). */
+  create(handle: string): Promise<{ readonly created: boolean }>;
+  /** Ensure the key record and its persisted opaque default IDs exist once. */
+  ensureProfile(
+    handle: string,
+  ): Promise<{ readonly profile: HistoryKeyProfile; readonly created: boolean }>;
+  has(handle: string): Promise<boolean>;
+  encrypt(input: {
+    readonly handle: string;
+    readonly plaintext: Uint8Array;
+    readonly aad: Uint8Array;
+  }): Promise<EncryptedRecord>;
+  decrypt(input: {
+    readonly handle: string;
+    readonly nonce: Uint8Array;
+    readonly ciphertext: Uint8Array;
+    readonly tag: Uint8Array;
+    readonly aad: Uint8Array;
+  }): Promise<Uint8Array>;
+  delete(handle: string): Promise<void>;
+}
 
 export interface VaultEncryptInput {
   readonly plaintext: Uint8Array;

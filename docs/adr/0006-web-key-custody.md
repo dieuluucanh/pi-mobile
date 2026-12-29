@@ -24,17 +24,16 @@ passphrase-derived data key, and the accepted launch flow (`apps/web/src/App.tsx
 `apps/web/src/screens/VaultScreen.tsx`) requires vault creation before any chat. That is exactly the
 setup step the plan removes.
 
-This ADR **proposes to amend/supersede parts of the Accepted ADR 0004** — specifically the Web
-coverage of Decision 7 (Web key custody) and any reading of Decisions 9–11 under which every Web
-record requires the passphrase vault. It is a draft: **it takes legal and product effect only when
-the repository owner (a human) records a disposition**, and that disposition must include a fresh
-security review of the change to ADR 0004 and a revisit of `threat-model.md` (plan step 31 names
-this explicitly). Nothing in this row edits `docs/adr/0004-vault.md`, and no test, build or plan
-text constitutes approval.
+This ADR **amends parts of the Accepted ADR 0004** — specifically the Web coverage of Decision 7
+(Web key custody) and any reading of Decisions 9–11 under which every Web record requires the
+passphrase vault. It was recorded **Accepted** by the repository owner on 2026-12-28 (Entry 20). The
+fresh H2-style security review of the amendment and the corresponding `threat-model.md` revisit
+remain required at plan step 31 before any release (see `docs/review-packet-h1-h3.md`); no test,
+build or plan text constitutes that review.
 
 [adr4]: 0004-vault.md
 
-## Decision (proposed — pending the owner's recorded disposition)
+## Decision (approved — owner disposition recorded 2026-12-28)
 
 1. **Two Web key classes, explicitly separate.**
    - **History key (new, proposed):** an origin-scoped, **non-extractable** AES-256-GCM WebCrypto

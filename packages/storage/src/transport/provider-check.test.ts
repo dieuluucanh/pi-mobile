@@ -15,8 +15,11 @@ import { createWebPeerVerifier } from './web-peer.js';
 import { createExpoPeerVerifier } from './expo-peer.js';
 import { createNodePeerVerifier } from './node-peer.js';
 import {
+  PROVIDER_LIST_MAX_PAGES,
+  PROVIDER_LIST_PAGE_SIZE,
   PROVIDER_PROBE_MAX_RESPONSE_BYTES,
   PROVIDER_TEST_MAX_RESPONSE_BYTES,
+  createProviderListingTransport,
   createProviderMetadataTransport,
   createProviderCheckTransport,
   type ProviderCheckAbortController,
@@ -564,14 +567,18 @@ describe('provider metadata transport', () => {
     expect(record.calls[0]?.init.body).toBeUndefined();
   });
 
-  it('GETs /v1/models for Anthropic with the configured version header', async () => {
+  it('GETs /v1/models for Anthropic with the configured version and direct-browser headers', async () => {
     const record = recorder(async () => response(200, [textBytes('{"data":[]}')]));
     const { runtime: checkRuntime } = runtime(record.fetch);
     await createProviderMetadataTransport(checkRuntime).fetchModels({
       provider: providerDocument({
         api: 'anthropic-messages',
         baseUrl: 'https://api.openai.com',
-        headers: { 'anthropic-version': '2023-06-01' },
+        headers: {
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+          'x-not-reviewed': 'ignored',
+        },
       }),
       credentials,
       signal: fakeSignal().signal as unknown as AbortSignal,
@@ -579,6 +586,8 @@ describe('provider metadata transport', () => {
 
     expect(record.calls[0]?.url).toBe('https://api.openai.com/v1/models');
     expect(record.calls[0]?.init.headers['anthropic-version']).toBe('2023-06-01');
+    expect(record.calls[0]?.init.headers['anthropic-dangerous-direct-browser-access']).toBe('true');
+    expect(record.calls[0]?.init.headers['x-not-reviewed']).toBeUndefined();
   });
 
   it('caps the reported model list at 200', async () => {
@@ -779,5 +788,263 @@ describe('provider metadata transport', () => {
     });
     expect(outcome).toMatchObject({ ok: true, status: 200 });
     expect(record.calls).toHaveLength(1);
+  });
+});
+
+describe('provider listing transport', () => {
+  const jsonBytes = (value: unknown) => textBytes(JSON.stringify(value));
+
+  it('GETs {base}/models once for one explicit action and parses incomplete metadata', async () => {
+    const record = recorder(async () =>
+      response(200, [
+        jsonBytes({
+          data: [
+            {
+              id: 'family-model',
+              display_name: 'Family model',
+              context_window: 8192,
+              max_output_tokens: 1024,
+              input: ['text', 'image'],
+            },
+            { id: 'vendor/model' },
+            { id: 'vendor/incomplete', context_length: 4096 },
+            { noId: true },
+          ],
+        }),
+      ]),
+    );
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderListingTransport(checkRuntime).listModels({
+      provider: providerDocument(),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(record.calls).toHaveLength(1);
+    expect(record.calls[0]?.url).toBe('https://api.openai.com/v1/models');
+    expect(record.calls[0]?.init.method).toBe('GET');
+    expect(record.calls[0]?.init.body).toBeUndefined();
+    expect(record.calls[0]?.init.redirect).toBe('manual');
+    expect(outcome).toMatchObject({
+      ok: true,
+      status: 200,
+      origin: 'https://api.openai.com',
+      truncated: false,
+      pages: 1,
+      invalidEntries: 1,
+    });
+    if (outcome.ok) {
+      expect(outcome.models[0]).toEqual({
+        id: 'family-model',
+        displayName: 'Family model',
+        contextWindow: 8192,
+        maxOutputTokens: 1024,
+        input: ['text', 'image'],
+      });
+      expect(outcome.models[1]).toEqual({ id: 'vendor/model' });
+      expect(outcome.models[2]).toEqual({ id: 'vendor/incomplete', contextWindow: 4096 });
+    }
+  });
+
+  it('pages where the protocol permits it (Anthropic has_more/after_id) within a bounded total', async () => {
+    const calls: string[] = [];
+    const record = recorder(async (url) => {
+      calls.push(url);
+      if (!url.includes('after_id=')) {
+        return response(200, [
+          jsonBytes({
+            data: [
+              { id: 'page-1', display_name: 'Page 1' },
+              { id: 'vendor/page-2', context_window: 8192 },
+            ],
+            has_more: true,
+            last_id: 'vendor/page-2',
+          }),
+        ]);
+      }
+      return response(200, [
+        jsonBytes({
+          data: [{ id: 'page-3' }],
+          has_more: false,
+          last_id: 'page-3',
+        }),
+      ]);
+    });
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderListingTransport(checkRuntime).listModels({
+      provider: providerDocument({
+        api: 'anthropic-messages',
+        baseUrl: 'https://api.anthropic.com/v1',
+        headers: { 'anthropic-version': '2023-06-01' },
+      }),
+      credentials: {
+        headerNames: ['x-api-key'],
+        headers: { 'x-api-key': 'fake-key' },
+      },
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toContain(`/v1/models?limit=${String(PROVIDER_LIST_PAGE_SIZE)}`);
+    expect(calls[1]).toContain('after_id=vendor%2Fpage-2');
+    expect(outcome).toMatchObject({ ok: true, status: 200, truncated: false, pages: 2 });
+    if (outcome.ok) {
+      expect(outcome.models.map((entry) => entry.id)).toEqual([
+        'page-1',
+        'vendor/page-2',
+        'page-3',
+      ]);
+    }
+  });
+
+  it('truncates after the bounded page count when a provider keeps paging', async () => {
+    const record = recorder(async (url) => {
+      const match = /after_id=([^&]+)/.exec(url);
+      const page = match === null ? 1 : Number(decodeURIComponent(match[1] ?? '1')) + 1;
+      return response(200, [
+        jsonBytes({
+          data: [{ id: `page-${String(page)}` }],
+          has_more: true,
+          last_id: String(page),
+        }),
+      ]);
+    });
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderListingTransport(checkRuntime).listModels({
+      provider: providerDocument({
+        api: 'anthropic-messages',
+        baseUrl: 'https://api.anthropic.com/v1',
+      }),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(record.calls).toHaveLength(PROVIDER_LIST_MAX_PAGES);
+    expect(outcome).toMatchObject({ ok: true, status: 200, truncated: true });
+  });
+
+  it('caps the merged list at 200 models and marks truncation', async () => {
+    const many = {
+      data: Array.from({ length: PROVIDER_PROBE_MAX_MODELS + 10 }, (_value, index) => ({
+        id: `model-${String(index)}`,
+      })),
+    };
+    const record = recorder(async () => response(200, [jsonBytes(many)]));
+    const { runtime: checkRuntime } = runtime(record.fetch);
+    const outcome = await createProviderListingTransport(checkRuntime).listModels({
+      provider: providerDocument(),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) {
+      expect(outcome.models).toHaveLength(PROVIDER_PROBE_MAX_MODELS);
+      expect(outcome.truncated).toBe(true);
+    }
+  });
+
+  it('refuses malformed, oversized, redirect and denied listing responses under the shared policy', async () => {
+    const malformed = recorder(async () => response(200, [textBytes('{not json')]));
+    const malformedOutcome = await createProviderListingTransport(
+      runtime(malformed.fetch).runtime,
+    ).listModels({
+      provider: providerDocument(),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(malformedOutcome).toEqual({ ok: false, error: createTransportError('MalformedStream') });
+
+    const oversized = recorder(async () =>
+      response(200, [new Uint8Array(PROVIDER_PROBE_MAX_RESPONSE_BYTES + 1)]),
+    );
+    const oversizedOutcome = await createProviderListingTransport(
+      runtime(oversized.fetch).runtime,
+    ).listModels({
+      provider: providerDocument(),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(oversizedOutcome).toEqual({
+      ok: false,
+      error: createTransportError('ResponseTooLarge'),
+    });
+
+    const redirect = recorder(async () => response(302, [jsonBytes({ data: [] })]));
+    const redirectOutcome = await createProviderListingTransport(
+      runtime(redirect.fetch).runtime,
+    ).listModels({
+      provider: providerDocument(),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(redirectOutcome).toEqual({ ok: false, error: createTransportError('RedirectRefused') });
+
+    const denied = recorder(async () => response(200, [jsonBytes({ data: [] })]));
+    const deniedOutcome = await createProviderListingTransport(
+      runtime(denied.fetch).runtime,
+    ).listModels({
+      provider: providerDocument({ baseUrl: 'http://169.254.169.254/latest' }),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(deniedOutcome).toEqual({ ok: false, error: createTransportError('EndpointDenied') });
+    expect(denied.calls).toHaveLength(0);
+  });
+
+  it('maps 401/403/429 statuses without parsing a body', async () => {
+    for (const status of [401, 403, 429]) {
+      const record = recorder(async () =>
+        response(status, [jsonBytes({ data: [{ id: 'leak' }] })]),
+      );
+      const outcome = await createProviderListingTransport(
+        runtime(record.fetch).runtime,
+      ).listModels({
+        provider: providerDocument(),
+        credentials,
+        signal: fakeSignal().signal as unknown as AbortSignal,
+      });
+      expect(outcome).toMatchObject({ ok: true, status, models: [] });
+      expect(record.calls).toHaveLength(1);
+    }
+  });
+
+  it('honours a 5 s total deadline, caller cancellation and custom base-path prefixes', async () => {
+    const prefixed = recorder(async () => response(200, [jsonBytes({ data: [] })]));
+    await createProviderListingTransport(runtime(prefixed.fetch).runtime).listModels({
+      provider: providerDocument({ baseUrl: 'https://home.family.dev/team/v1' }),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    expect(prefixed.calls[0]?.url).toBe('https://home.family.dev/team/v1/models');
+
+    const timeoutRecord = recorder(
+      async (_url, init) =>
+        new Promise<ProviderCheckFetchResponse>((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const timer = fakeTimer();
+    const pending = createProviderListingTransport(
+      runtime(timeoutRecord.fetch, timer).runtime,
+    ).listModels({
+      provider: providerDocument(),
+      credentials,
+      signal: fakeSignal().signal as unknown as AbortSignal,
+    });
+    await settle();
+    timer.fireAll();
+    const timedOut = await pending;
+    expect(timedOut).toEqual({ ok: false, error: createTransportError('Timeout') });
+    expect(timeoutRecord.calls).toHaveLength(1);
+
+    const cancelled = recorder(async () => response(200, [jsonBytes({ data: [] })]));
+    const caller = fakeSignal();
+    caller.abort();
+    const aborted = await createProviderListingTransport(
+      runtime(cancelled.fetch).runtime,
+    ).listModels({
+      provider: providerDocument(),
+      credentials,
+      signal: caller.signal as unknown as AbortSignal,
+    });
+    expect(aborted).toEqual({ ok: false, error: createTransportError('Aborted') });
+    expect(cancelled.calls).toHaveLength(0);
   });
 });

@@ -4,6 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Local-first family chat with your own provider." />
+    <meta name="referrer" content="no-referrer" />
+    <!--
+      Meta CSP covers the static preview/local artifact. Cloudflare Pages
+      `_headers` applies the stricter production policy (HTTPS-only connect
+      targets, frame-ancestors 'none', X-Frame-Options DENY, HSTS and
+      upgrade-insecure-requests). Meta CSP cannot enforce frame-ancestors or
+      X-Frame-Options; those remain header-only controls.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; form-action 'self'; worker-src 'self'; manifest-src 'self'; media-src 'none'"
+    />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/icon.svg" />
     <title>Pi-Mobile</title>
   </head>
   <body>

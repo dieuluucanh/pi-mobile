@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "workspace_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+  "name": "Portable Workspace",
+  "icon": null,
+  "source": {
+    "kind": "manual",
+    "location": "notes"
+  },
+  "provider": "local-openai",
+  "model": {
+    "provider": "local-openai",
+    "model": "tiny-text"
+  },
+  "profile": null,
+  "thinking": {
+    "enabled": false,
+    "level": "low"
+  },
+  "useCase": "general",
+  "fallbackModels": [
+    {
+      "provider": "backup-anthropic",
+      "model": "small-text"
+    }
+  ],
+  "systemPrompt": "Be concise.",
+  "instructions": {
+    "agentsMd": null,
+    "notes": "fixture"
+  },
+  "memoryScope": "workspace",
+  "memory": "workspace",
+  "sessionIndex": [
+    {
+      "id": "s-1",
+      "title": "Hello",
+      "updatedAt": "2026-12-10T00:00:00.000Z",
+      "archived": false
+    }
+  ],
+  "trust": "untrusted",
+  "policy": {
+    "allowGlobalMemory": false,
+    "tools": null,
+    "preprocessing": null
+  }
+}

@@ -14,7 +14,7 @@ import type { ProviderCatalogRepository } from '../ports.js';
 
 /** The empty catalog exported before the first provider is configured. */
 export const EMPTY_CONFIG_CATALOG: ConfigCatalog = Object.freeze({
-  schemaVersion: 1,
+  schemaVersion: 2,
   providers: [],
   models: [],
 });

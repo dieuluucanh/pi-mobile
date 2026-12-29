@@ -21,6 +21,7 @@
  */
 import {
   decodeSessionPayload,
+  sessionContextEntryIds,
   transcriptMessages,
   type SearchCorpus,
   type SearchCorpusEntry,
@@ -133,8 +134,11 @@ export function createRepositorySearchCorpus(
         if (!decoded.ok) {
           return null;
         }
-        // Only transcript text is searchable — never payload plumbing.
+        // Only authored transcript text is searchable — never payload plumbing
+        // or injected context entries recorded as trusted local context ids.
+        const contextIds = new Set(sessionContextEntryIds(decoded.value));
         return transcriptMessages(decoded.value)
+          .filter((message) => !contextIds.has(message.id))
           .map((message) => message.text)
           .join('\n');
       } catch {

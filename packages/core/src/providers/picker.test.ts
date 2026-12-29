@@ -149,27 +149,53 @@ describe('capabilityDisplay', () => {
 describe('thinking gating', () => {
   it('offers nothing when the model declares no thinking map', () => {
     const gating = thinkingGating(modelDocument());
-    expect(gating).toEqual({ supported: false, levels: [] });
+    expect(gating).toEqual({
+      supported: false,
+      levels: [],
+      offAvailable: false,
+      offLevel: null,
+    });
     expect(pickerThinking(modelDocument(), { enabled: true, level: 'low' })).toEqual({
       enabled: false,
+      mode: 'provider-default',
+      invalid: true,
     });
   });
 
-  it('offers only declared levels in the fixed contract order', () => {
-    const model = modelDocument({ thinking: { high: '4096', low: '1024', bogus: 'x' } });
+  it('offers declared canonical and provider-native levels in stable order', () => {
+    const model = modelDocument({
+      thinking: { xhigh: 'xhigh', high: '4096', low: '1024', 'bad key': 'x' },
+    });
     const gating = thinkingGating(model);
     expect(gating.supported).toBe(true);
-    expect(gating.levels).toEqual(['low', 'high']);
+    expect(gating.levels).toEqual(['low', 'high', 'xhigh']);
+  });
+
+  it('offers Off only when the model declares a native Off choice', () => {
+    expect(thinkingGating(modelDocument({ thinking: { high: '4096' } })).offAvailable).toBe(false);
+    const off = thinkingGating(modelDocument({ thinking: { none: 'none', high: '4096' } }));
+    expect(off.offAvailable).toBe(true);
+    expect(off.offLevel).toBe('none');
   });
 
   it('resolves a declared level and refuses an undeclared one', () => {
     const model = modelDocument({ thinking: { low: '1024', high: '4096' } });
     expect(pickerThinking(model, { enabled: true, level: 'high' })).toEqual({
       enabled: true,
+      mode: 'enabled',
       level: 'high',
+      native: '4096',
     });
-    expect(pickerThinking(model, { enabled: true, level: 'medium' })).toEqual({ enabled: false });
-    expect(pickerThinking(model, { enabled: true })).toEqual({ enabled: false });
+    expect(pickerThinking(model, { enabled: true, level: 'medium' })).toEqual({
+      enabled: false,
+      mode: 'provider-default',
+      invalid: true,
+    });
+    expect(pickerThinking(model, { enabled: true })).toEqual({
+      enabled: false,
+      mode: 'provider-default',
+      invalid: true,
+    });
   });
 });
 

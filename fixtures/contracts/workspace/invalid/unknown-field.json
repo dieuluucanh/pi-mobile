@@ -1,6 +1,19 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "workspace_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
   "name": "Unknown Field",
+  "projects": [
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "name": "My chats",
+      "archived": false,
+      "instructions": {
+        "agentsMd": null,
+        "notes": null
+      }
+    }
+  ],
+  "defaultProjectId": "55555555-5555-4555-8555-555555555555",
+  "lastActiveProjectId": "55555555-5555-4555-8555-555555555555",
   "endpoint": "https://example.com"
 }

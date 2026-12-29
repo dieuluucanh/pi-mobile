@@ -88,6 +88,11 @@ textarea {
   font-size: var(--font-size-sm);
 }
 
+.pwa-update {
+  align-items: center;
+  justify-content: space-between;
+}
+
 .centered {
   flex: 1;
   display: grid;
@@ -863,4 +868,73 @@ textarea {
 .search-snippet mark {
   background: var(--color-accent-subtle);
   color: inherit;
+}
+
+/* Attachment tray (plan step 19): removable chips with passive previews. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.attachment-tray {
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm);
+}
+
+.attachment-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.attachment-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  padding: var(--space-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.attachment-meta {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.attachment-name {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.attachment-preview {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+}
+
+.attachment-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
 }

@@ -17,7 +17,7 @@ import { VaultGate } from '../components/VaultGate';
 export const FOUNDATION_LABEL = `${FOUNDATION_PACKAGE}::mobile-shell`;
 
 export default function IndexScreen() {
-  const { storage, vaultState, bootFailed } = useStorageContext();
+  const { storage, vaultState, boot, bootFailed } = useStorageContext();
 
   if (bootFailed) {
     return (
@@ -34,7 +34,13 @@ export default function IndexScreen() {
     );
   }
   if (vaultState === 'unlocked') {
-    return <Redirect href="/workspace" />;
+    const active = boot?.activeWorkspaceId ?? null;
+    if (active === null) {
+      return <Redirect href="/workspace" />;
+    }
+    // Boot opens the blank draft: no empty session is stored until the first
+    // eligible Send creates the snapshot and first authored turn together.
+    return <Redirect href={`/session/${active}/new`} />;
   }
   return (
     <Screen>

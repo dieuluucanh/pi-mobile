@@ -2,7 +2,12 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { App } from './App.js';
+import { startServiceWorker } from './lib/pwa.js';
+import { normalizeStaticEntryUrl } from './lib/route.js';
 import { initializeTheme } from './theme.js';
+
+// Restore the single static root entry before anything renders.
+normalizeStaticEntryUrl();
 
 const container = document.getElementById('root');
 if (container === null) {
@@ -19,3 +24,5 @@ createRoot(container).render(
     <App />
   </StrictMode>,
 );
+
+void startServiceWorker();

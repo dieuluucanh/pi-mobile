@@ -102,5 +102,6 @@ that merely finds a reference.
 - The vault and key-model decisions of `docs/adr/0004-vault.md` and the reference format of
   `docs/adr/0003-secret-ref.md`.
 
-This ADR is **Proposed**. No human approval is recorded or implied; tests, checks and a plan-review
-verdict are not approval.
+This ADR is **Accepted** (owner disposition recorded 2026-12-28; `docs/acceptance/family-chat.md`
+Entry 20, item 8). Tests, checks and a plan-review verdict are not approval; new changes to the peer
+or secret-lifetime policy need their own recorded decision.

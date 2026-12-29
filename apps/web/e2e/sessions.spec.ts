@@ -19,6 +19,7 @@ import {
   TEST_PASSPHRASE,
   createE2eModel,
   createE2eProvider,
+  createE2eVault,
   expect,
   openE2eProviders,
   test,
@@ -26,13 +27,6 @@ import {
 
 const START = new Date('2026-12-13T12:00:00.000Z');
 const MINUTE = 60_000;
-
-async function createVault(page: Page): Promise<void> {
-  await page.locator('#vault-passphrase-new').fill(TEST_PASSPHRASE);
-  await page.locator('#vault-passphrase-confirmation').fill(TEST_PASSPHRASE);
-  await page.getByRole('button', { name: 'Create vault' }).click();
-  await expect(page.getByRole('heading', { name: 'New workspace' })).toBeVisible();
-}
 
 async function unlockVault(page: Page): Promise<void> {
   await page.locator('#vault-passphrase').fill(TEST_PASSPHRASE);
@@ -85,8 +79,7 @@ async function renameActiveSession(page: Page, title: string): Promise<void> {
 
 test('two sessions survive a reload and list newest first', async ({ page }) => {
   await page.clock.install({ time: START });
-  await page.goto('/');
-  await createVault(page);
+  await createE2eVault(page);
   // A send needs a provider and a model: the fake provider is the one designated
   // peer, and its secret stays session-only (this test never re-sends after the
   // reload).
@@ -158,9 +151,8 @@ test('equal updatedAt values are ordered by session id ASC', async ({ page }) =>
     });
   });
   await page.clock.install({ time: START });
-  await page.goto('/');
   await page.clock.setFixedTime(START);
-  await createVault(page);
+  await createE2eVault(page);
   await createWorkspace(page, 'Tie-break workspace');
   await openWorkspace(page, 'Tie-break workspace');
 

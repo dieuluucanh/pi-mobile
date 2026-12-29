@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "contextEntryIds": ["session-fixture#2"],
+  "assistant": {
+    "id": "researcher",
+    "version": 1
+  }
+}

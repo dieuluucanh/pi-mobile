@@ -213,32 +213,57 @@ describe('mergeModelCapabilities', () => {
 describe('resolveThinking', () => {
   const model = modelDocument({ thinking: { low: '1024', high: '4096' } });
 
-  it('defaults off without a request', () => {
-    expect(resolveThinking(model)).toEqual({ enabled: false });
+  it('defaults to Provider default without a request', () => {
+    expect(resolveThinking(model)).toEqual({ enabled: false, mode: 'provider-default' });
   });
 
-  it('defaults off for an explicit disabled request', () => {
-    expect(resolveThinking(model, { enabled: false, level: 'low' })).toEqual({ enabled: false });
+  it('defaults to Provider default for an explicit disabled request', () => {
+    expect(resolveThinking(model, { enabled: false, level: 'low' })).toEqual({
+      enabled: false,
+      mode: 'provider-default',
+    });
   });
 
-  it('enables a declared level', () => {
+  it('enables a declared level with its native encoding', () => {
     expect(resolveThinking(model, { enabled: true, level: 'high' })).toEqual({
       enabled: true,
+      mode: 'enabled',
       level: 'high',
+      native: '4096',
+    });
+  });
+
+  it('accepts provider-native choices beyond the four canonical levels', () => {
+    const native = modelDocument({ thinking: { xhigh: 'xhigh' } });
+    expect(resolveThinking(native, { enabled: true, level: 'xhigh' })).toEqual({
+      enabled: true,
+      mode: 'enabled',
+      level: 'xhigh',
+      native: 'xhigh',
     });
   });
 
   it('refuses an undeclared level rather than guessing', () => {
-    expect(resolveThinking(model, { enabled: true, level: 'minimal' })).toEqual({ enabled: false });
+    expect(resolveThinking(model, { enabled: true, level: 'minimal' })).toEqual({
+      enabled: false,
+      mode: 'provider-default',
+      invalid: true,
+    });
   });
 
   it('refuses an enabled request without a level', () => {
-    expect(resolveThinking(model, { enabled: true })).toEqual({ enabled: false });
+    expect(resolveThinking(model, { enabled: true })).toEqual({
+      enabled: false,
+      mode: 'provider-default',
+      invalid: true,
+    });
   });
 
   it('refuses thinking when the model declares no map', () => {
     expect(resolveThinking(modelDocument(), { enabled: true, level: 'low' })).toEqual({
       enabled: false,
+      mode: 'provider-default',
+      invalid: true,
     });
   });
 });

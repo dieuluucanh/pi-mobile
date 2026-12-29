@@ -15,12 +15,29 @@
  * catalog key, never to the provider's text.
  */
 
+import {
+  attachmentKindForFormat,
+  parsePiMessageContent,
+  verifyAttachmentBytes,
+  type ParsedAttachmentIssue,
+  type TypedMessagePart,
+} from '../attachments/parts.js';
+import type { AttachmentRejectionCode, PortableAttachmentReference } from '../attachments/types.js';
 import type { MessageKey } from '../i18n/messages.js';
 import type { PiMessage, PiMessageEntry } from '../pi/shapes.js';
 import type { SessionPayload } from '../session/payload.js';
 import type { TransportError } from '../transport/errors.js';
 import type { StreamEvent, StreamStopReason } from '../transport/events.js';
-import type { TransportMessage } from '../transport/port.js';
+import {
+  readAssistantCitations,
+  type WebSearchSourceAnnotation,
+  type WebSearchStreamStatus,
+} from '../skills/index.js';
+import type {
+  TransportContentPart,
+  TransportMessage,
+  TransportMessageContent,
+} from '../transport/port.js';
 import type { TurnResult } from '../transport/turn.js';
 
 // The shared target/readiness resolver (family-chat task 1.1). Re-exported so
@@ -50,6 +67,14 @@ export interface TranscriptMessage {
   readonly id: string;
   readonly role: 'user' | 'assistant' | 'tool';
   readonly text: string;
+  /** Ordered text/attachment parts from the payload (unknown blocks inert). */
+  readonly parts: readonly TypedMessagePart[];
+  /** Validated metadata-only attachment references carried by this message. */
+  readonly attachments: readonly PortableAttachmentReference[];
+  /** Invalid/newer attachment blocks that were refused closed. */
+  readonly attachmentIssues: readonly ParsedAttachmentIssue[];
+  /** Validated persisted source citations for this assistant message. */
+  readonly citations: readonly WebSearchSourceAnnotation[];
   /** True for an assistant entry the accumulator saved as a partial reply. */
   readonly partial: boolean;
 }
@@ -76,6 +101,12 @@ export interface TranscriptState {
   readonly draft: string;
   /** True when an effective provider/model/thinking target is resolved. */
   readonly targetReady: boolean;
+  /** Truthful web-search state for the current/previous turn, or `null`. */
+  readonly searchStatus: WebSearchStreamStatus | null;
+  /** Distinct provider web-search/tool calls observed in this turn (0..5). */
+  readonly searchToolCalls: number;
+  /** Validated source annotations returned in this turn (ephemeral). */
+  readonly sourceAnnotations: readonly WebSearchSourceAnnotation[];
 }
 
 /** Actions the shells dispatch. All transitions are pure. */
@@ -108,6 +139,9 @@ export function createTranscriptState(init: TranscriptInit = {}): TranscriptStat
     retryAvailable: false,
     draft: init.draft ?? '',
     targetReady: init.targetReady ?? false,
+    searchStatus: null,
+    searchToolCalls: 0,
+    sourceAnnotations: Object.freeze([]),
   });
 }
 
@@ -147,6 +181,9 @@ export function transcriptReducer(
         stopReason: null,
         partial: false,
         retryAvailable: false,
+        searchStatus: null,
+        searchToolCalls: 0,
+        sourceAnnotations: Object.freeze([]),
       });
     case 'event': {
       if (state.phase !== 'streaming') {
@@ -165,6 +202,29 @@ export function transcriptReducer(
           streamingThinking: appendDelta(state.streamingThinking, event.thinking),
         });
       }
+      if (event.type === 'search-call') {
+        return Object.freeze({
+          ...state,
+          searchToolCalls: Math.min(5, state.searchToolCalls + 1),
+        });
+      }
+      if (event.type === 'search-status') {
+        return Object.freeze({ ...state, searchStatus: event.status });
+      }
+      if (event.type === 'source-annotation') {
+        const key = (annotation: WebSearchSourceAnnotation): string =>
+          `${annotation.url}\u0000${annotation.title}\u0000${String(annotation.startIndex)}\u0000${String(annotation.endIndex)}`;
+        if (
+          state.sourceAnnotations.length >= 64 ||
+          state.sourceAnnotations.some((item) => key(item) === key(event.annotation))
+        ) {
+          return state;
+        }
+        return Object.freeze({
+          ...state,
+          sourceAnnotations: Object.freeze([...state.sourceAnnotations, event.annotation]),
+        });
+      }
       if (event.type === 'stop') {
         return Object.freeze({ ...state, stopReason: event.reason });
       }
@@ -181,6 +241,18 @@ export function transcriptReducer(
           : result.stopReason === 'error' || result.error !== null
             ? 'error'
             : 'completed';
+      const searchStatus =
+        state.searchStatus !== 'searching'
+          ? state.searchStatus
+          : phase === 'stopped'
+            ? 'stopped'
+            : phase === 'error'
+              ? 'unavailable'
+              : state.sourceAnnotations.length > 0
+                ? null
+                : state.searchToolCalls > 0
+                  ? 'no-sources'
+                  : null;
       return Object.freeze({
         ...state,
         phase,
@@ -188,6 +260,7 @@ export function transcriptReducer(
         stopReason: result.stopReason,
         partial: result.persistence === 'partial',
         retryAvailable: result.retryEligible,
+        searchStatus,
       });
     }
     case 'fail':
@@ -198,6 +271,7 @@ export function transcriptReducer(
         stopReason: 'error' as const,
         partial: false,
         retryAvailable: action.retryAvailable ?? state.targetReady,
+        searchStatus: state.searchStatus === 'searching' ? 'unavailable' : state.searchStatus,
       });
     case 'reset':
       return createTranscriptState({ targetReady: state.targetReady });
@@ -227,6 +301,10 @@ interface DecodedEntry {
   readonly id: string;
   readonly role: PiMessage['role'];
   readonly text: string;
+  readonly parts: readonly TypedMessagePart[];
+  readonly references: readonly PortableAttachmentReference[];
+  readonly issues: readonly ParsedAttachmentIssue[];
+  readonly citations: readonly WebSearchSourceAnnotation[];
   readonly stopReason: string | undefined;
 }
 
@@ -240,10 +318,21 @@ function decodedEntries(payload: SessionPayload): readonly DecodedEntry[] {
     // discriminator; the public entry union does not encode that correlation.
     const value = entry.value as PiMessageEntry;
     const rawStopReason: unknown = value.message['stopReason'];
+    const parsed = parsePiMessageContent(value.message.content);
     entries.push({
       id: value.id,
       role: value.message.role,
-      text: piContentText(value.message.content),
+      text: parsed.text,
+      parts: parsed.parts,
+      references: parsed.references,
+      issues: parsed.issues,
+      citations:
+        value.message.role === 'assistant'
+          ? readAssistantCitations(
+              value.message as unknown as Record<string, unknown>,
+              parsed.text.length,
+            )
+          : Object.freeze([]),
       stopReason: typeof rawStopReason === 'string' ? rawStopReason : undefined,
     });
   }
@@ -275,6 +364,10 @@ export function transcriptMessages(payload: SessionPayload): readonly Transcript
       id: entry.id,
       role,
       text: entry.text,
+      parts: entry.parts,
+      attachments: entry.references,
+      attachmentIssues: entry.issues,
+      citations: entry.citations,
       partial:
         role === 'assistant' && (entry.stopReason === 'aborted' || entry.stopReason === 'error'),
     });
@@ -292,17 +385,138 @@ export function payloadSystemPrompt(payload: SessionPayload): string | undefined
   return undefined;
 }
 
-/** Ordered conversation messages for the transport (system is separate). */
-export function transportMessages(payload: SessionPayload): readonly TransportMessage[] {
+/** One historical attachment reference and the payload entry that carries it. */
+export interface PayloadAttachmentReference {
+  readonly messageId: string;
+  readonly role: 'user' | 'assistant' | 'tool';
+  readonly reference: PortableAttachmentReference;
+}
+
+/** All validated attachment references in payload order. */
+export function payloadAttachmentReferences(
+  payload: SessionPayload,
+): readonly PayloadAttachmentReference[] {
+  const references: PayloadAttachmentReference[] = [];
+  for (const entry of decodedEntries(payload)) {
+    const role = transportRole(entry.role);
+    if (role === null) {
+      continue;
+    }
+    for (const reference of entry.references) {
+      references.push({ messageId: entry.id, role, reference });
+    }
+  }
+  return references;
+}
+
+/** How Send resolved one payload attachment reference. */
+export type TransportAttachmentResolution =
+  | { readonly kind: 'resolved'; readonly bytes: Uint8Array }
+  | { readonly kind: 'skip' }
+  | { readonly kind: 'blocked'; readonly code: AttachmentRejectionCode };
+
+export type BuildTransportMessagesResult =
+  | { readonly ok: true; readonly messages: readonly TransportMessage[] }
+  | {
+      readonly ok: false;
+      readonly code: AttachmentRejectionCode;
+      readonly attachmentId?: string;
+      readonly filename?: string;
+    };
+
+/**
+ * Build ordered transport messages from a payload and Send-time attachment
+ * resolutions. Text-only messages remain strings (byte-compatible history);
+ * messages with attachments become ordered validated typed parts. Any
+ * unresolved, blocked, malformed or non-user attachment fails closed before a
+ * request can be prepared.
+ */
+export function buildTransportMessages(
+  payload: SessionPayload,
+  resolutions: ReadonlyMap<string, TransportAttachmentResolution> = new Map(),
+): BuildTransportMessagesResult {
   const messages: TransportMessage[] = [];
   for (const entry of decodedEntries(payload)) {
     const role = transportRole(entry.role);
     if (role === null) {
       continue;
     }
-    messages.push({ role, content: entry.text });
+    if (entry.issues.length > 0) {
+      return { ok: false, code: 'invalid-reference' };
+    }
+    const hasAttachments = entry.references.length > 0;
+    if (!hasAttachments) {
+      messages.push({ role, content: entry.text });
+      continue;
+    }
+    if (role !== 'user') {
+      return { ok: false, code: 'invalid-reference' };
+    }
+    const parts: TransportContentPart[] = [];
+    let included = 0;
+    for (const part of entry.parts) {
+      if (part.type === 'text') {
+        if (part.text.length > 0) {
+          parts.push({ type: 'text', text: part.text });
+        }
+        continue;
+      }
+      const reference = part.reference;
+      const resolution = resolutions.get(reference.attachmentId);
+      if (resolution === undefined) {
+        return {
+          ok: false,
+          code: 'missing-file',
+          attachmentId: reference.attachmentId,
+          filename: reference.filename,
+        };
+      }
+      if (resolution.kind === 'skip') {
+        continue;
+      }
+      if (resolution.kind === 'blocked') {
+        return {
+          ok: false,
+          code: resolution.code,
+          attachmentId: reference.attachmentId,
+          filename: reference.filename,
+        };
+      }
+      const failure = verifyAttachmentBytes(reference, resolution.bytes);
+      if (failure !== null) {
+        return {
+          ok: false,
+          code: failure,
+          attachmentId: reference.attachmentId,
+          filename: reference.filename,
+        };
+      }
+      const kind = attachmentKindForFormat(reference.format);
+      parts.push({
+        type: kind,
+        attachment: { reference, bytes: resolution.bytes },
+      });
+      included += 1;
+    }
+    const content: TransportMessageContent = included === 0 ? entry.text : parts;
+    messages.push({ role, content });
   }
-  return messages;
+  return { ok: true, messages };
+}
+
+/**
+ * Ordered conversation messages for the transport (system is separate).
+ *
+ * Kept for text-only callers and compatibility: an attachment-carrying
+ * payload must go through `buildTransportMessages` with resolved bytes so an
+ * attachment is never silently flattened away.
+ */
+export function transportMessages(payload: SessionPayload): readonly TransportMessage[] {
+  const built = buildTransportMessages(payload);
+  if (!built.ok) {
+    throw new RangeError('Attachment-carrying payload needs Send-time resolution.');
+  }
+  return built.messages;
 }
 
 /** Catalog key for one typed transport failure. */
@@ -328,6 +542,10 @@ export function transportErrorKey(error: TransportError): MessageKey {
       return 'chat.errorMalformedStream';
     case 'ResponseTooLarge':
       return 'chat.errorResponseTooLarge';
+    case 'RequestTooLarge':
+      return 'chat.errorRequestTooLarge';
+    case 'InvalidRequest':
+      return 'chat.errorInvalidRequest';
     case 'Network':
       return 'chat.errorNetwork';
     case 'MissingSecret':

@@ -5,11 +5,14 @@ import { DatabaseSync } from 'node:sqlite';
 
 import {
   appendMessage,
+  attachmentMetadataFromDescriptor,
+  buildWebSearchAuditEvent,
   createSessionPayload,
   encodeSessionPayload,
   parseConfigCatalogDocument,
   parseWorkspaceDocument,
   sessionTitle,
+  validateAttachmentCandidate,
   type ConfigCatalog,
   type SecretRef,
   type SessionIndexEntry,
@@ -31,7 +34,11 @@ import type {
 import { openSchema, type SchemaStore } from '../schema.js';
 import { createDurableMemoryKeyStore } from '../test-support/keys.js';
 import { createVault, type VaultPersistence } from '../vault/index.js';
-import { createSqliteStore, type SqliteStore } from './sqlite-store.js';
+import {
+  clearSqliteProtectedRecords,
+  createSqliteStore,
+  type SqliteStore,
+} from './sqlite-store.js';
 
 // ---------------------------------------------------------------------------
 // Harness: node:sqlite driver, recording driver, in-memory vault
@@ -294,7 +301,14 @@ async function indexEntry(
 
 async function rowCount(
   driver: RecordingDriver,
-  table: 'workspaces' | 'sessions' | 'memory',
+  table:
+    | 'workspaces'
+    | 'sessions'
+    | 'memory'
+    | 'attachment_manifests'
+    | 'attachment_records'
+    | 'attachment_blobs'
+    | 'search_audits',
 ): Promise<number> {
   const rows = await driver.all<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table}`);
   return rows[0]?.count ?? 0;
@@ -453,11 +467,13 @@ describe('SqliteStore sessions', () => {
       now: T1,
     });
     expect(created.revision).toBe(1);
+    const projectId = (await store.get(WORKSPACE_A)).document.defaultProjectId;
     expect(await indexEntry(store, WORKSPACE_A, 'session-one')).toEqual({
       id: 'session-one',
       title: first.title,
       updatedAt: T1,
       archived: false,
+      projectId,
     });
     expect((await store.getSession(WORKSPACE_A, 'session-one')).payload).toBe(first.text);
     expect((await store.get(WORKSPACE_A)).revision).toBe(2);
@@ -475,6 +491,7 @@ describe('SqliteStore sessions', () => {
       title: 'Renamed session',
       updatedAt: T2,
       archived: false,
+      projectId,
     });
     expect((await store.get(WORKSPACE_A)).revision).toBe(3);
 
@@ -496,6 +513,7 @@ describe('SqliteStore sessions', () => {
       title: 'Renamed session',
       updatedAt: T3,
       archived: false,
+      projectId,
     });
     expect((await store.getSession(WORKSPACE_A, 'session-one')).payload).toBe(second.text);
     expect((await store.get(WORKSPACE_A)).revision).toBe(4);
@@ -513,6 +531,7 @@ describe('SqliteStore sessions', () => {
       title: 'Renamed session',
       updatedAt: T4,
       archived: true,
+      projectId,
     });
     expect((await store.get(WORKSPACE_A)).revision).toBe(5);
 
@@ -998,6 +1017,46 @@ describe('SqliteStore memory (SQLite-specific)', () => {
   });
 });
 
+describe('SqliteStore reset cleanup', () => {
+  it('removes workspaces, sessions, attachments, search audits and provider records together', async () => {
+    const { driver, store } = await createHarness();
+    await store.create(workspaceDocument(WORKSPACE_A));
+    const first = sessionPayload(WORKSPACE_A, 'session-reset', T1);
+    await store.createSession({
+      workspaceId: WORKSPACE_A,
+      sessionId: 'session-reset',
+      payload: first.text,
+      now: T1,
+    });
+    const event = buildWebSearchAuditEvent({
+      sessionRef: 'session-reset',
+      turnRef: 'turn-reset',
+      providerId: 'provider-a',
+      timestamp: T1,
+      outcome: 'completed',
+      counts: { toolCalls: 1, sources: 1 },
+      costBucket: 'low',
+    });
+    if (event === null) throw new Error('invalid audit fixture');
+    await store.searchAudits.appendSearchAudit({
+      workspaceId: WORKSPACE_A,
+      sessionId: 'session-reset',
+      event,
+    });
+    expect(await rowCount(driver, 'search_audits')).toBe(1);
+
+    await driver.transaction(async (transaction) => {
+      await clearSqliteProtectedRecords(transaction);
+    });
+
+    expect(await rowCount(driver, 'workspaces')).toBe(0);
+    expect(await rowCount(driver, 'search_audits')).toBe(0);
+    expect(await driver.all('SELECT * FROM sessions')).toEqual([]);
+    expect(await driver.all('SELECT * FROM provider_secrets')).toEqual([]);
+    expect(await driver.all('SELECT * FROM vault')).toEqual([]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Provider catalog and secrets
 // ---------------------------------------------------------------------------
@@ -1080,5 +1139,48 @@ describe('SqliteStore provider catalog and secrets', () => {
       secret: original,
       revision: 1,
     });
+  });
+});
+
+describe('SqliteStore attachment writes', () => {
+  it('rolls back manifest, metadata and blob rows when a write fails mid-transaction', async () => {
+    const { driver, store } = await createHarness();
+    await store.create(workspaceDocument(WORKSPACE_A));
+    const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    await store.createSession({
+      workspaceId: WORKSPACE_A,
+      sessionId,
+      payload: sessionPayload(WORKSPACE_A, sessionId, T1).text,
+      now: T1,
+    });
+    const validated = validateAttachmentCandidate({
+      attachmentId: 'att_fail_1',
+      filename: 'secret-report.pdf',
+      declaredMimeType: 'application/pdf',
+      bytes: new TextEncoder().encode('%PDF-1.4\nbody\n%%EOF\n'),
+    });
+    if (!validated.ok) {
+      throw new Error('invalid attachment fixture');
+    }
+    const metadata = attachmentMetadataFromDescriptor({
+      descriptor: validated.value,
+      state: 'ready',
+      createdAt: T1,
+      hasThumbnail: false,
+    });
+    driver.failWhen = (sql) => sql.startsWith('INSERT INTO attachment_blobs');
+    await expect(
+      store.attachments.putAttachment({
+        workspaceId: WORKSPACE_A,
+        sessionId,
+        metadata,
+        original: new TextEncoder().encode('%PDF-1.4\nbody\n%%EOF\n'),
+        expectedManifestRevision: null,
+      }),
+    ).rejects.toThrow('injected statement failure');
+    driver.failWhen = undefined;
+    expect(await rowCount(driver, 'attachment_manifests')).toBe(0);
+    expect(await rowCount(driver, 'attachment_records')).toBe(0);
+    expect(await rowCount(driver, 'attachment_blobs')).toBe(0);
   });
 });

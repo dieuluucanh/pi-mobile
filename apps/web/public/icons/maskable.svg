@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Pi-Mobile">
+  <title>Pi-Mobile</title>
+  <rect x="0" y="0" width="512" height="512" fill="#0757b6" />
+  <rect x="140" y="164" width="232" height="48" rx="24" fill="#ffffff" />
+  <rect x="186" y="212" width="48" height="148" rx="24" fill="#ffffff" />
+  <rect x="278" y="212" width="48" height="148" rx="24" fill="#ffffff" />
+</svg>

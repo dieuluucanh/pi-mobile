@@ -14,7 +14,6 @@ async function openSettings(page: Parameters<typeof openE2eWorkspace>[0]): Promi
 test('memory Markdown is previewed before explicit download and deletion warns about snapshots', async ({
   page,
 }) => {
-  await page.goto('/');
   await createE2eVault(page);
   await page.locator('#workspace-name').fill('Privacy memory');
   await page.locator('#workspace-memory-scope').selectOption('global');
@@ -43,7 +42,6 @@ test('memory Markdown is previewed before explicit download and deletion warns a
 });
 
 test('support diagnostics require a clean preview before explicit ZIP export', async ({ page }) => {
-  await page.goto('/');
   await createE2eVault(page);
   await createE2eWorkspace(page, 'Privacy support');
   await openE2eWorkspace(page, 'Privacy support');
@@ -59,7 +57,6 @@ test('support diagnostics require a clean preview before explicit ZIP export', a
 test('manual lock returns to the vault and confirmed clear-local-data requires confirmation', async ({
   page,
 }) => {
-  await page.goto('/');
   await createE2eVault(page);
   await createE2eWorkspace(page, 'Privacy lock');
   await openE2eWorkspace(page, 'Privacy lock');

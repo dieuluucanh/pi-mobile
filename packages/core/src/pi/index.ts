@@ -12,3 +12,5 @@ export * from './grammar.js';
 export * from './shapes.js';
 export * from './session.js';
 export * from './text.js';
+export * from './attachment-content.js';
+export * from './assistant-citations.js';

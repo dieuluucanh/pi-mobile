@@ -22,7 +22,6 @@ import {
 } from './fixtures';
 
 async function openChat(page: Page): Promise<void> {
-  await page.goto('/');
   await createE2eVault(page);
   await openE2eProviders(page);
   await createE2eProvider(page, {
@@ -36,6 +35,7 @@ async function openChat(page: Page): Promise<void> {
   await openE2eWorkspace(page, 'Local search workspace');
   await page.locator('#new-session-use-case').selectOption('general');
   await page.getByRole('button', { name: 'New session' }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
   await expect(page.locator('#chat-message')).toBeVisible();
 }
 

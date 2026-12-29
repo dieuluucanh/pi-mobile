@@ -16,11 +16,18 @@ never edit them by hand. Regenerate with that script and verify with
 
 ## Version
 
-- **Fixture format:** v1, v2 and v3 artifacts of the same seed data.
+- **Fixture format:** v1, v2, v3, v4 and v5 artifacts of the same seed data. The
+  plaintext `v1-workspace.json` is the shipped pre-project `schemaVersion: 1`
+  workspace (no project list) kept byte-identical as history; current code
+  upgrades it forward to `schemaVersion: 2` with one default "My chats"
+  project when read from an unlocked store. The v3 provider catalog document
+  records product `schemaVersion: 2`.
 - **Storage schema revision:** v1 artifacts are revision `1`; v2 artifacts are
   the real migrated revision `2`; v3 artifacts are the real migrated revision
   `3` after one provider catalog document and one persistent fake secret were
-  inserted through the real repositories.
+  inserted through the real repositories; v4 artifacts are the real migrated
+  revision `4` (empty encrypted attachment tables/stores) built from the v3
+  artifacts.
 - **Manifest:** `manifest.json` records the generating Node and SQLite
   versions. Those are informational only: raw artifact bytes are never
   compared across environments, because the SQLite header embeds the library
@@ -64,6 +71,10 @@ repository. There is no third-party content, so no third-party license applies.
 | `v2-store.idb.json`      | `indexeddb-json` | Canonical IndexedDB dump after migration     |
 | `v3-store.sqlite.b64`    | `sqlite-base64`  | Revision 3 after real migration and records  |
 | `v3-store.idb.json`      | `indexeddb-json` | Canonical IndexedDB dump at revision 3       |
+| `v4-store.sqlite.b64`    | `sqlite-base64`  | Revision 4 with empty attachment tables      |
+| `v4-store.idb.json`      | `indexeddb-json` | Canonical IndexedDB dump at revision 4       |
+| `v5-store.sqlite.b64`    | `sqlite-base64`  | Revision 5 with empty search-audit table     |
+| `v5-store.idb.json`      | `indexeddb-json` | Canonical IndexedDB dump at revision 5       |
 
 ## Logical hashes
 
@@ -74,6 +85,8 @@ never hashes raw SQLite file bytes. `--check` decodes the checked-in v1 bytes,
 runs the real v1 → v2 migration, rebuilds both canonical dumps and compares
 them with the manifest. It then opens the checked-in v2 artifacts at revision
 2, runs the real `migrate(store, 3)`, inserts the catalog document and the fake
-secret through the real repositories, and compares the populated v3 dumps. A
-changed logical row fails; a header-only SQLite version change does not. The
-v1 and v2 artifacts and their manifest entries are unchanged by the v3 step.
+secret through the real repositories, and compares the populated v3 dumps. It
+then opens the checked-in v3 artifacts, runs the real 3 → 4 migration, and
+compares the v4 attachment-table/store dumps. A changed logical row fails; a
+header-only SQLite version change does not. The v1, v2 and v3 artifacts and
+their manifest entries are unchanged by the v4 step.

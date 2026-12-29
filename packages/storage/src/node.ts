@@ -29,6 +29,7 @@ export type { PeerVerifier } from './transport/peer.js';
 export { createProtocolBinding, runTransportPipeline } from './transport/pipeline.js';
 export {
   createProviderCheckTransport,
+  createProviderListingTransport,
   createProviderMetadataTransport,
   type ProviderCheckAbortController,
   type ProviderCheckAbortSignal,
@@ -38,6 +39,7 @@ export {
   type ProviderCheckTimerHandle,
   type ProviderCheckTransport,
   type ProviderMetadataTransport,
+  type ProviderModelListingTransport,
 } from './transport/provider-check.js';
 export type {
   ConnectionDriver,

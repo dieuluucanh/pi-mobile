@@ -22,7 +22,7 @@ import { UnsupportedSchemaVersion } from './errors.js';
 export const SCHEMA_REVISION_KEY = 'schema_revision' as const;
 
 /** The newest storage revision this build can open and migrate to. */
-export const CURRENT_SUPPORTED_REVISION = 3 as const;
+export const CURRENT_SUPPORTED_REVISION = 5 as const;
 
 export interface IndexSpec {
   readonly name: string;
@@ -52,11 +52,19 @@ export interface SchemaStep {
 /**
  * Ordered revision steps. Revision 1 creates the baseline tables/stores,
  * revision 2 adds the reserved memory table/store plus the workspace indexes,
- * and revision 3 adds the encrypted provider catalog and provider-secret
- * stores. No step stores a plaintext title, archive flag or timestamp: session
+ * revision 3 adds the encrypted provider catalog and provider-secret stores,
+ * revision 4 adds the encrypted attachment manifest, metadata and blob
+ * stores, and revision 5 adds the append-only encrypted search-audit store.
+ * No step stores a plaintext title, archive flag or timestamp: session
  * metadata lives inside the encrypted workspace document. Revision 3 likewise
  * stores no plaintext endpoint, model, consent flag or secret value: only the
  * opaque `scope`/`secret_ref` keys and ciphertext envelope columns exist.
+ * Revision 4 stores only opaque workspace/session/attachment IDs plus the
+ * fixed `original`/`thumbnail` variant token and ciphertext envelopes: no
+ * filename, MIME type, dimension, lifecycle state or bytes are plaintext.
+ * Revision 5 stores only opaque workspace/session/turn references plus
+ * ciphertext envelopes: no query, provider text, page content or timestamp is
+ * plaintext.
  */
 export const SCHEMA_STEPS: readonly SchemaStep[] = [
   {
@@ -151,6 +159,110 @@ export const SCHEMA_STEPS: readonly SchemaStep[] = [
     objectStores: [
       { name: 'provider_catalog', keyPath: 'scope' },
       { name: 'provider_secrets', keyPath: 'secret_ref' },
+    ],
+    indexes: [],
+  },
+  {
+    revision: 4,
+    sql: [
+      [
+        'CREATE TABLE attachment_manifests(',
+        '  workspace_id TEXT NOT NULL,',
+        '  session_id TEXT NOT NULL,',
+        '  nonce BLOB NOT NULL,',
+        '  ciphertext BLOB NOT NULL,',
+        '  tag BLOB NOT NULL,',
+        '  revision INTEGER NOT NULL,',
+        '  PRIMARY KEY(workspace_id, session_id),',
+        '  FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE',
+        ');',
+      ].join('\n'),
+      [
+        'CREATE TABLE attachment_records(',
+        '  workspace_id TEXT NOT NULL,',
+        '  session_id TEXT NOT NULL,',
+        '  attachment_id TEXT NOT NULL,',
+        '  nonce BLOB NOT NULL,',
+        '  ciphertext BLOB NOT NULL,',
+        '  tag BLOB NOT NULL,',
+        '  revision INTEGER NOT NULL,',
+        '  PRIMARY KEY(workspace_id, session_id, attachment_id),',
+        '  FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE',
+        ');',
+      ].join('\n'),
+      [
+        'CREATE TABLE attachment_blobs(',
+        '  workspace_id TEXT NOT NULL,',
+        '  session_id TEXT NOT NULL,',
+        '  attachment_id TEXT NOT NULL,',
+        "  variant TEXT NOT NULL CHECK(variant IN ('original', 'thumbnail')),",
+        '  nonce BLOB NOT NULL,',
+        '  ciphertext BLOB NOT NULL,',
+        '  tag BLOB NOT NULL,',
+        '  revision INTEGER NOT NULL,',
+        '  PRIMARY KEY(workspace_id, session_id, attachment_id, variant),',
+        '  FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE',
+        ');',
+      ].join('\n'),
+      'CREATE INDEX attachment_manifests_workspace_idx ON attachment_manifests(workspace_id);',
+      'CREATE INDEX attachment_records_workspace_idx ON attachment_records(workspace_id);',
+      'CREATE INDEX attachment_records_session_idx ON attachment_records(workspace_id, session_id);',
+      'CREATE INDEX attachment_blobs_workspace_idx ON attachment_blobs(workspace_id);',
+      'CREATE INDEX attachment_blobs_session_idx ON attachment_blobs(workspace_id, session_id);',
+    ],
+    objectStores: [
+      {
+        name: 'attachment_manifests',
+        keyPath: ['workspace_id', 'session_id'],
+        indexes: [{ name: 'workspace_id', keyPath: 'workspace_id' }],
+      },
+      {
+        name: 'attachment_records',
+        keyPath: ['workspace_id', 'session_id', 'attachment_id'],
+        indexes: [
+          { name: 'workspace_id', keyPath: 'workspace_id' },
+          { name: 'session', keyPath: ['workspace_id', 'session_id'] },
+        ],
+      },
+      {
+        name: 'attachment_blobs',
+        keyPath: ['workspace_id', 'session_id', 'attachment_id', 'variant'],
+        indexes: [
+          { name: 'workspace_id', keyPath: 'workspace_id' },
+          { name: 'session', keyPath: ['workspace_id', 'session_id'] },
+        ],
+      },
+    ],
+    indexes: [],
+  },
+  {
+    revision: 5,
+    sql: [
+      [
+        'CREATE TABLE search_audits(',
+        '  workspace_id TEXT NOT NULL,',
+        '  session_id TEXT NOT NULL,',
+        '  turn_ref TEXT NOT NULL,',
+        '  nonce BLOB NOT NULL,',
+        '  ciphertext BLOB NOT NULL,',
+        '  tag BLOB NOT NULL,',
+        '  revision INTEGER NOT NULL,',
+        '  PRIMARY KEY(workspace_id, session_id, turn_ref),',
+        '  FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE',
+        ');',
+      ].join('\n'),
+      'CREATE INDEX search_audits_workspace_idx ON search_audits(workspace_id);',
+      'CREATE INDEX search_audits_session_idx ON search_audits(workspace_id, session_id);',
+    ],
+    objectStores: [
+      {
+        name: 'search_audits',
+        keyPath: ['workspace_id', 'session_id', 'turn_ref'],
+        indexes: [
+          { name: 'workspace_id', keyPath: 'workspace_id' },
+          { name: 'session', keyPath: ['workspace_id', 'session_id'] },
+        ],
+      },
     ],
     indexes: [],
   },

@@ -8,6 +8,7 @@ import {
   parseModelDocument,
   parseProfileDocument,
   parseProviderDocument,
+  parseSessionMetadataDocument,
   parseWorkspaceDocument,
   type ContractResult,
 } from '@pi-mobile/core';
@@ -50,13 +51,19 @@ import providerEmptyUrl from '../../../../fixtures/contracts/provider/invalid/em
 import providerMissingId from '../../../../fixtures/contracts/provider/invalid/missing-id.json';
 import providerUnknownField from '../../../../fixtures/contracts/provider/invalid/unknown-field.json';
 import providerUnknownProtocol from '../../../../fixtures/contracts/provider/invalid/unknown-protocol.json';
+import sessionMetadataValid from '../../../../fixtures/contracts/session/valid/session-metadata.json';
+import sessionMetadataNewer from '../../../../fixtures/contracts/session/invalid/session-metadata-newer.json';
 import workspaceValid from '../../../../fixtures/contracts/workspace/valid/workspace.json';
+import workspaceV1 from '../../../../fixtures/contracts/workspace/valid/workspace-v1.json';
 import workspaceV0 from '../../../../fixtures/contracts/workspace/valid/workspace-v0.json';
 import workspaceBadUuid from '../../../../fixtures/contracts/workspace/invalid/bad-uuid.json';
 import workspaceForbiddenKey from '../../../../fixtures/contracts/workspace/invalid/forbidden-key.json';
 import workspaceMissingVersion from '../../../../fixtures/contracts/workspace/invalid/missing-version.json';
 import workspaceUnknownField from '../../../../fixtures/contracts/workspace/invalid/unknown-field.json';
 import workspaceUnsupportedVersion from '../../../../fixtures/contracts/workspace/invalid/unsupported-version.json';
+import workspaceDuplicateProject from '../../../../fixtures/contracts/workspace/invalid/duplicate-project-id.json';
+import workspaceUnknownDefault from '../../../../fixtures/contracts/workspace/invalid/unknown-default-project.json';
+import workspaceUnknownSessionProject from '../../../../fixtures/contracts/workspace/invalid/unknown-session-project.json';
 
 function okValue<T>(result: ContractResult<T>): T {
   if (!result.ok) {
@@ -95,6 +102,10 @@ describe('contract fixtures', () => {
     expect(workspace.trust).toBe('untrusted');
     expect(workspace.memoryScope).toBe('workspace');
     expect(workspace.memory).toBe('workspace');
+    expect(workspace.projects.map((entry) => entry.name)).toEqual(['My chats', 'School']);
+    expect(workspace.defaultProjectId).toBe('55555555-5555-4555-8555-555555555555');
+    expect(workspace.lastActiveProjectId).toBe('66666666-6666-4666-8666-666666666666');
+    expect(workspace.sessionIndex[0]?.projectId).toBe('55555555-5555-4555-8555-555555555555');
 
     const provider = okValue(parseProviderDocument(providerValid));
     expect(provider.allowLanHttp).toBe(false);
@@ -122,6 +133,10 @@ describe('contract fixtures', () => {
 
     const layer = okValue(parseConfigLayerDocument(layerSession));
     expect(layer.thinking).toEqual({ enabled: true, level: 'high' });
+
+    const metadata = okValue(parseSessionMetadataDocument(sessionMetadataValid));
+    expect(metadata.contextEntryIds).toEqual(['session-fixture#2']);
+    expect(metadata.assistant).toEqual({ id: 'researcher', version: 1 });
   });
 
   it('refuses invalid fixtures with typed, value-free diagnostics', () => {
@@ -139,6 +154,21 @@ describe('contract fixtures', () => {
       path: ['workspace_id'],
     });
     expect(errorOf(parseWorkspaceDocument(workspaceUnknownField)).code).toBe('InvalidDocument');
+    expect(errorOf(parseWorkspaceDocument(workspaceDuplicateProject))).toMatchObject({
+      code: 'DuplicateProjectId',
+      detail: 'duplicate',
+      path: ['projects', 1, 'id'],
+    });
+    expect(errorOf(parseWorkspaceDocument(workspaceUnknownDefault))).toMatchObject({
+      code: 'UnknownProjectId',
+      detail: 'missing-reference',
+      path: ['defaultProjectId'],
+    });
+    expect(errorOf(parseWorkspaceDocument(workspaceUnknownSessionProject))).toMatchObject({
+      code: 'UnknownProjectId',
+      detail: 'missing-reference',
+      path: ['sessionIndex', 0, 'projectId'],
+    });
 
     const forbidden = errorOf(parseWorkspaceDocument(workspaceForbiddenKey));
     expect(forbidden).toMatchObject({ code: 'InvalidDocument', detail: 'normalization' });
@@ -180,6 +210,12 @@ describe('contract fixtures', () => {
       'source',
     ]);
 
+    expect(errorOf(parseSessionMetadataDocument(sessionMetadataNewer))).toMatchObject({
+      code: 'UnsupportedSchemaVersion',
+      detail: 'newer-version',
+      path: ['schemaVersion'],
+    });
+
     expect(errorOf(parseConfigCatalogDocument(catalogDuplicateModel))).toMatchObject({
       code: 'DuplicateModelId',
       path: ['models', 1, 'id'],
@@ -192,12 +228,12 @@ describe('contract fixtures', () => {
 
   it('parses every valid config layer fixture', () => {
     for (const fixture of [layerGlobal, layerSession, layerUseCase, layerWorkspace]) {
-      expect(okValue(parseConfigLayerDocument(fixture)).schemaVersion).toBe(1);
+      expect(okValue(parseConfigLayerDocument(fixture)).schemaVersion).toBe(2);
     }
   });
 
   it('dispatches config layer versions before shape validation', () => {
-    expect(errorOf(parseConfigLayerDocument({ schemaVersion: 2 }))).toMatchObject({
+    expect(errorOf(parseConfigLayerDocument({ schemaVersion: 3 }))).toMatchObject({
       code: 'UnsupportedSchemaVersion',
       detail: 'newer-version',
       path: ['schemaVersion'],
@@ -262,7 +298,7 @@ describe('contract fixtures', () => {
 
   it('keeps version placement on documents, not entity records', () => {
     expect(
-      errorOf(parseConfigCatalogDocument({ schemaVersion: 2, providers: [], models: [] })).code,
+      errorOf(parseConfigCatalogDocument({ schemaVersion: 3, providers: [], models: [] })).code,
     ).toBe('UnsupportedSchemaVersion');
     expect(errorOf(parseProviderDocument({ ...providerValid, schemaVersion: 1 })).code).toBe(
       'InvalidDocument',
@@ -395,7 +431,7 @@ describe('workspace v0 upgrade and version dispatch', () => {
   it('normalizes the whole document before version dispatch or upgrade', () => {
     let calls = 0;
     const newer = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       workspace_id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
       name: 'Future',
     } as Record<string, unknown>;
@@ -428,7 +464,11 @@ describe('workspace v0 upgrade and version dispatch', () => {
 
     const upgraded = okValue(parseWorkspaceDocument(input));
     expect(JSON.stringify(input)).toBe(snapshot);
-    expect(upgraded.schemaVersion).toBe(1);
+    expect(upgraded.schemaVersion).toBe(2);
+    expect(upgraded.projects).toHaveLength(1);
+    expect(upgraded.projects[0]?.name).toBe('My chats');
+    expect(upgraded.defaultProjectId).toBe(upgraded.projects[0]?.id);
+    expect(upgraded.lastActiveProjectId).toBe(upgraded.projects[0]?.id);
     expect(upgraded.trust).toBe('untrusted');
     expect(upgraded.memoryScope).toBe('off');
     expect(upgraded.sessionIndex).toEqual([]);
@@ -439,6 +479,43 @@ describe('workspace v0 upgrade and version dispatch', () => {
     });
     expect('allowLanHttp' in upgraded).toBe(false);
     expect('defaults' in upgraded).toBe(false);
+  });
+
+  it('upgrades shipped v1 workspace documents once with My chats membership', () => {
+    const input = jsonClone(workspaceV1) as unknown as Record<string, unknown>;
+    const snapshot = JSON.stringify(input);
+    const generated = '77777777-7777-4777-8777-777777777777';
+    const upgraded = okValue(parseWorkspaceDocument(input, { generateProjectId: () => generated }));
+    expect(JSON.stringify(input)).toBe(snapshot);
+    expect(upgraded.schemaVersion).toBe(2);
+    expect(upgraded.projects).toEqual([
+      {
+        id: generated,
+        name: 'My chats',
+        archived: false,
+        instructions: { agentsMd: null, notes: null },
+      },
+    ]);
+    expect(upgraded.defaultProjectId).toBe(generated);
+    expect(upgraded.lastActiveProjectId).toBe(generated);
+    expect(upgraded.sessionIndex).toEqual([
+      {
+        id: 's-1',
+        title: 'Hello',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+        archived: false,
+        projectId: generated,
+      },
+    ]);
+    expect(upgraded.name).toBe('Portable Workspace');
+    expect(upgraded.source).toEqual({ kind: 'manual', location: 'notes' });
+    expect(upgraded.instructions).toEqual({ agentsMd: null, notes: 'fixture' });
+    expect(upgraded.trust).toBe('untrusted');
+    // Default (no injected generator) migration is deterministic and idempotent.
+    const first = okValue(parseWorkspaceDocument(jsonClone(workspaceV1)));
+    const second = okValue(parseWorkspaceDocument(jsonClone(workspaceV1)));
+    expect(second.defaultProjectId).toBe(first.defaultProjectId);
+    expect(second.projects).toHaveLength(1);
   });
 
   it('preserves an explicit v0 trust value but still grants nothing', () => {

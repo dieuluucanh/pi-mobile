@@ -40,11 +40,18 @@
 
 import type { ThinkingLevel } from '../../contracts/index.js';
 import { readProviderAuthority } from '../../contracts/authority.js';
+import { modelWireId } from '../../providers/model-identity.js';
+import { resolveRequestThinking } from '../../providers/capabilities.js';
 import type { ProviderCredentials } from '../credentials.js';
 import { createTransportError, type TransportError } from '../errors.js';
 import type { StreamErrorEvent, StreamEvent, StreamStopReason, StreamUsage } from '../events.js';
-import type { TransportMessageRole, TransportRequest } from '../port.js';
+import { encodeBase64 } from '../base64.js';
+import { normalizeTransportContent, validateTransportMessageParts } from '../parts.js';
+import type { TransportMessage, TransportMessageRole, TransportRequest } from '../port.js';
 import type { SseEvent } from '../sse.js';
+
+/** Versioned typed-part encoder contract (ADR 0009 Decision 6). */
+export const OPENAI_COMPLETIONS_ENCODER_VERSION = 1 as const;
 
 /** The path appended to the provider base URL. */
 const CHAT_COMPLETIONS_SEGMENTS: readonly string[] = Object.freeze(['chat', 'completions']);
@@ -52,10 +59,22 @@ const CHAT_COMPLETIONS_SEGMENTS: readonly string[] = Object.freeze(['chat', 'com
 /** The `[DONE]` sentinel that terminates an OpenAI-compatible stream. */
 export const OPENAI_COMPLETIONS_DONE = '[DONE]' as const;
 
+/** One ordered typed content part in an OpenAI chat-completions message. */
+export type OpenAiCompletionsContentPart =
+  | { readonly type: 'text'; readonly text: string }
+  | {
+      readonly type: 'image_url';
+      readonly image_url: { readonly url: string };
+    }
+  | {
+      readonly type: 'file';
+      readonly file: { readonly filename: string; readonly file_data: string };
+    };
+
 /** One message in the OpenAI chat-completions request body. */
 export interface OpenAiCompletionsMessage {
   readonly role: TransportMessageRole | 'system';
-  readonly content: string;
+  readonly content: string | readonly OpenAiCompletionsContentPart[];
 }
 
 /** Request body fields the adapter emits. Unknown fields are never added. */
@@ -137,15 +156,49 @@ export function joinOpenAiCompletionsUrl(baseUrl: string): string {
  * a provider never receives a reasoning hint the model did not request.
  */
 function reasoningEffort(request: TransportRequest): ThinkingLevel | undefined {
-  const { enabled, level } = request.thinking;
-  if (!enabled || level === undefined) {
+  const resolved = resolveRequestThinking(request.provider, request.model, request.thinking);
+  if (resolved.invalid || resolved.mode === 'provider-default' || resolved.native === undefined) {
     return undefined;
   }
-  const declared = request.model.thinking;
-  if (declared === undefined || !Object.prototype.hasOwnProperty.call(declared, level)) {
-    return undefined;
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(resolved.native) ? resolved.native : undefined;
+}
+
+function encodeCompletionsContent(
+  message: TransportMessage,
+): string | readonly OpenAiCompletionsContentPart[] {
+  if (typeof message.content === 'string') {
+    return message.content;
   }
-  return level;
+  const validation = validateTransportMessageParts(message);
+  if (!validation.ok) {
+    throw new RangeError('Unsupported attachment content part.');
+  }
+  const parts = normalizeTransportContent(message.content);
+  return parts.map((part): OpenAiCompletionsContentPart => {
+    if (part.type === 'text') {
+      return { type: 'text', text: part.text };
+    }
+    const reference = part.attachment.reference;
+    if (part.type === 'image') {
+      if (reference.format !== 'jpeg' || reference.mimeType !== 'image/jpeg') {
+        throw new RangeError('Unsupported attachment content part.');
+      }
+      return {
+        type: 'image_url',
+        image_url: { url: `data:image/jpeg;base64,${encodeBase64(part.attachment.bytes)}` },
+      };
+    }
+    if (reference.format !== 'pdf' || reference.mimeType !== 'application/pdf') {
+      throw new RangeError('Unsupported attachment content part.');
+    }
+    return {
+      type: 'file',
+      file: {
+        filename: reference.filename,
+        file_data: encodeBase64(part.attachment.bytes),
+      },
+    };
+  });
 }
 
 function assertMaxOutputTokens(value: number): number {
@@ -182,13 +235,13 @@ export function buildOpenAiCompletionsRequest(
     messages.push({ role: 'system', content: request.systemPrompt });
   }
   for (const message of request.messages) {
-    messages.push({ role: message.role, content: message.content });
+    messages.push({ role: message.role, content: encodeCompletionsContent(message) });
   }
 
   const maxTokens = assertMaxOutputTokens(request.maxOutputTokens);
   const effort = reasoningEffort(request);
   const common = {
-    model: request.model.id,
+    model: modelWireId(request.model),
     messages,
     stream: true as const,
     max_tokens: maxTokens,

@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   patchWorkspaceDocument,
+  selectProject,
   t,
   workspaceDocumentFromForm,
   type MessageKey,
@@ -24,20 +25,31 @@ import {
 import type { StoredWorkspace, VaultState } from '@pi-mobile/storage';
 
 import { errorMessageKey } from './lib/errors.js';
-import { createWebStorage, newId, type WebStorage } from './lib/storage.js';
+import {
+  clearExplicitLockMarker,
+  createWebStorage,
+  newId,
+  readExplicitLockMarker,
+  writeExplicitLockMarker,
+  type WebBoot,
+  type WebStorage,
+} from './lib/storage.js';
 import { ChatScreen, type ChatDraftStore } from './screens/ChatScreen.js';
 import { MemoryScreen } from './screens/MemoryScreen.js';
 import { ProvidersScreen } from './screens/ProvidersScreen.js';
 import { SearchPanel } from './screens/SearchPanel.js';
 import { SupportScreen } from './screens/SupportScreen.js';
+import { TransferScreen } from './screens/TransferScreen.js';
+import { TemporaryChat } from './screens/TemporaryChat.js';
 import { VaultScreen } from './screens/VaultScreen.js';
 import { WorkspaceScreen } from './screens/WorkspaceScreen.js';
+import { PwaUpdatePrompt } from './components/PwaUpdatePrompt.js';
 import { Sheet } from './components/Sheet.js';
 import './styles.css';
 
 /** One open dialog sheet: what it is and which control opened it. */
 interface OverlayEntry {
-  readonly kind: 'settings' | 'providers' | 'memory' | 'search' | 'support';
+  readonly kind: 'settings' | 'providers' | 'memory' | 'search' | 'support' | 'transfer';
   readonly trigger: HTMLElement | null;
 }
 
@@ -60,7 +72,12 @@ export function App() {
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
   const [statusKey, setStatusKey] = useState<MessageKey | null>(null);
   const [bootFailed, setBootFailed] = useState(false);
+  const [boot, setBoot] = useState<WebBoot | null>(null);
+  const [temporaryMode, setTemporaryMode] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [historyLocked, setHistoryLocked] = useState(false);
   const [confirmClearLocalData, setConfirmClearLocalData] = useState(false);
+  const lockEpochRef = useRef(0);
 
   /**
    * Composer drafts held by the shell owner, not by the chat screen: a
@@ -96,15 +113,39 @@ export function App() {
   useEffect(() => {
     let disposed = false;
     let created: WebStorage | undefined;
-    createWebStorage()
-      .then((webStorage) => {
+    createWebStorage({ explicitlyLocked: readExplicitLockMarker() })
+      .then(async (webStorage) => {
         created = webStorage;
         if (disposed) {
           webStorage.close();
           return;
         }
+        const bootInfo = webStorage.boot;
+        let initialWorkspaces: readonly StoredWorkspace[] = [];
+        if (bootInfo.origin === 'history' && webStorage.vault.state === 'unlocked') {
+          try {
+            initialWorkspaces = await webStorage.store.list();
+          } catch {
+            initialWorkspaces = [];
+          }
+        }
+        if (disposed) {
+          webStorage.close();
+          return;
+        }
         setStorage(webStorage);
+        setBoot(bootInfo);
         setVaultState(webStorage.vault.state);
+        setWorkspaces(initialWorkspaces);
+        setHistoryLocked(bootInfo.origin === 'history-locked');
+        if (
+          bootInfo.decision.kind === 'recovery' ||
+          (bootInfo.decision.kind === 'unavailable' && bootInfo.origin === 'recovery')
+        ) {
+          setRecoveryMode(true);
+        } else if (bootInfo.origin === 'history' && bootInfo.activeWorkspaceId !== null) {
+          setChatWorkspaceId(bootInfo.activeWorkspaceId);
+        }
       })
       .catch(() => {
         if (!disposed) {
@@ -121,7 +162,12 @@ export function App() {
     if (storage === null) {
       return;
     }
-    setWorkspaces(await storage.store.list());
+    const epoch = lockEpochRef.current;
+    const loaded = await storage.store.list();
+    if (epoch !== lockEpochRef.current) {
+      return;
+    }
+    setWorkspaces(loaded);
   }, [storage]);
 
   useEffect(() => {
@@ -175,7 +221,49 @@ export function App() {
     setBusy(true);
     try {
       await storage.vault.unlock({ keySource: 'passphrase', passphrase });
+      clearExplicitLockMarker();
+      setRecoveryMode(false);
+      setHistoryLocked(false);
       setVaultState('unlocked');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUnlockHistory(): Promise<void> {
+    if (storage === null) {
+      return;
+    }
+    setBusy(true);
+    setErrorKey(null);
+    try {
+      clearExplicitLockMarker();
+      const opened = await storage.unlockHistory();
+      const loaded = await storage.store.list();
+      lockEpochRef.current += 1;
+      setVaultState('unlocked');
+      setHistoryLocked(false);
+      setRecoveryMode(false);
+      setWorkspaces(loaded);
+      setChatWorkspaceId(opened.activeWorkspaceId);
+      setBoot((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              origin: 'history',
+              decision: {
+                ...current.decision,
+                kind: 'returning',
+                reason: 'active-workspace',
+                autoUnlock: true,
+                openBlankDraft: true,
+                showUnlock: false,
+              },
+              activeWorkspaceId: opened.activeWorkspaceId,
+              activeProjectId: opened.activeProjectId,
+            },
+      );
     } finally {
       setBusy(false);
     }
@@ -188,7 +276,12 @@ export function App() {
     // Invalidate the vault before React unmounts the chat. The chat cleanup
     // aborts its controller and discards the turn identity; session-only
     // plaintext slots are zeroized here as well.
+    lockEpochRef.current += 1;
     storage.lock();
+    if (boot?.origin === 'history') {
+      writeExplicitLockMarker();
+      setHistoryLocked(true);
+    }
     draftsRef.current.clear();
     incognitoDraftRef.current = '';
     setVaultState('locked');
@@ -211,16 +304,36 @@ export function App() {
       draftsRef.current.clear();
       incognitoDraftRef.current = '';
       await storage.resetEverything();
+      clearExplicitLockMarker();
       const fresh = await createWebStorage();
       setStorage(fresh);
+      setBoot(fresh.boot);
       setVaultState(fresh.vault.state);
       setWorkspaces([]);
-      setChatWorkspaceId(null);
+      setChatWorkspaceId(fresh.boot.activeWorkspaceId);
+      setHistoryLocked(false);
+      setRecoveryMode(false);
+      setTemporaryMode(false);
       setPendingSession(null);
       setOverlays([]);
       setErrorKey(null);
       setStatusKey(null);
       setConfirmClearLocalData(false);
+    } catch {
+      // A refused/blocked reset never replaces data: reload the intact state
+      // from disk and surface the failure.
+      try {
+        const reopened = await createWebStorage({ explicitlyLocked: false });
+        setStorage(reopened);
+        setBoot(reopened.boot);
+        setVaultState(reopened.vault.state);
+        setWorkspaces(reopened.boot.origin === 'history' ? await reopened.store.list() : []);
+        setChatWorkspaceId(reopened.boot.activeWorkspaceId);
+        setHistoryLocked(reopened.boot.origin === 'history-locked');
+      } catch {
+        setRecoveryMode(true);
+      }
+      setErrorKey('error.generic');
     } finally {
       setBusy(false);
     }
@@ -337,11 +450,13 @@ export function App() {
     [storage, reloadWorkspaces],
   );
 
-  /** Session mutations changed the workspace document: resync the shell list. */
-  const handleWorkspaceChanged = useCallback((): void => {
-    void reloadWorkspaces().catch(() => {
+  /** Workspace/session mutations changed the document: resync the shell list. */
+  const handleWorkspaceChanged = useCallback(async (): Promise<void> => {
+    try {
+      await reloadWorkspaces();
+    } catch {
       setErrorKey('error.generic');
-    });
+    }
   }, [reloadWorkspaces]);
 
   const chatWorkspace =
@@ -359,14 +474,58 @@ export function App() {
   }, [reloadWorkspaces]);
 
   let content;
-  if (bootFailed) {
+  if (temporaryMode) {
     content = (
-      <p className="alert" role="alert">
-        {t('error.storageUnavailable')}
-      </p>
+      <div className="stack">
+        <TemporaryChat />
+      </div>
+    );
+  } else if (bootFailed) {
+    content = (
+      <div className="centered">
+        <section className="panel panel-narrow stack" aria-labelledby="boot-failed-title">
+          <h2 id="boot-failed-title" className="panel-title">
+            {t('boot.recoveryTitle')}
+          </h2>
+          <p className="alert" role="alert">
+            {t('error.storageUnavailable')}
+          </p>
+          <p className="notice">{t('boot.temporaryWarning')}</p>
+          <button
+            className="button button-primary"
+            type="button"
+            onClick={() => {
+              setTemporaryMode(true);
+            }}
+          >
+            {t('boot.temporaryOpen')}
+          </button>
+        </section>
+      </div>
     );
   } else if (storage === null) {
     content = <div className="centered" aria-busy="true" />;
+  } else if (recoveryMode && vaultState !== 'unlocked') {
+    content = (
+      <div className="centered">
+        <section className="panel panel-narrow stack" aria-labelledby="recovery-title">
+          <h2 id="recovery-title" className="panel-title">
+            {t('boot.recoveryTitle')}
+          </h2>
+          <p className="notice">{t('boot.recoveryHint')}</p>
+          <p className="notice">{t('boot.temporaryWarning')}</p>
+          <button
+            className="button button-primary"
+            type="button"
+            onClick={() => {
+              setTemporaryMode(true);
+            }}
+          >
+            {t('boot.temporaryOpen')}
+          </button>
+        </section>
+      </div>
+    );
   } else if (vaultState !== 'unlocked') {
     content = (
       <VaultScreen
@@ -375,6 +534,15 @@ export function App() {
         onCreate={handleCreateVault}
         onUnlock={handleUnlockVault}
         onReset={handleResetVault}
+        historyLocked={historyLocked}
+        onUnlockHistory={handleUnlockHistory}
+        onTemporary={
+          boot?.origin === 'protected' || boot?.decision.showTemporaryChat === true
+            ? () => {
+                setTemporaryMode(true);
+              }
+            : undefined
+        }
       />
     );
   } else if (chatWorkspace !== null) {
@@ -391,6 +559,8 @@ export function App() {
           setPendingSession(null);
         }}
         repository={storage.store}
+        attachmentRepository={storage.store.attachments}
+        searchAuditRepository={storage.store.searchAudits}
         workspaceRepository={storage.store}
         memoryRepository={storage.store}
         catalogRepository={storage.store.providerCatalog}
@@ -412,6 +582,9 @@ export function App() {
         }}
         onOpenSearch={(trigger) => {
           openOverlay('search', trigger);
+        }}
+        onOpenProviders={() => {
+          openOverlay('providers', document.activeElement as HTMLElement | null);
         }}
         railOpen={railOpen}
         onRailOpenChange={setRailOpen}
@@ -465,6 +638,7 @@ export function App() {
           </div>
         ) : null}
       </header>
+      <PwaUpdatePrompt />
       <main className="stack grow app-main">
         {/*
          * While a modal sheet is open the background chat is `inert` and
@@ -510,6 +684,7 @@ export function App() {
                     {t('memory.title')}
                   </button>
                 ) : null}
+                <p className="notice">{t('boot.savedInBrowser')}</p>
                 <button className="button" type="button" onClick={goToWorkspaces}>
                   {t('shell.workspaces')}
                 </button>
@@ -565,7 +740,15 @@ export function App() {
                   <span className="field-label">{t('shell.appearance')}</span>
                   <p className="notice">{t('shell.appearanceSystem')}</p>
                 </div>
-                <p className="notice">{t('shell.importsExportsPending')}</p>
+                <button
+                  className="button"
+                  type="button"
+                  onClick={(event) => {
+                    openOverlay('transfer', event.currentTarget);
+                  }}
+                >
+                  {t('transfer.open')}
+                </button>
               </div>
             </Sheet>
           ) : overlay.kind === 'providers' && storage !== null ? (
@@ -602,6 +785,21 @@ export function App() {
             >
               <SupportScreen storage={storage} vaultState={vaultState} onBack={closeTopOverlay} />
             </Sheet>
+          ) : overlay.kind === 'transfer' && storage !== null ? (
+            <Sheet
+              key={`transfer-${String(index)}`}
+              title={t('transfer.title')}
+              hideHeading
+              className="sheet-wide"
+              onClose={closeTopOverlay}
+            >
+              <TransferScreen
+                storage={storage}
+                workspaces={workspaces}
+                activeWorkspaceId={chatWorkspaceId}
+                onWorkspacesChanged={reloadWorkspaces}
+              />
+            </Sheet>
           ) : overlay.kind === 'search' ? (
             <Sheet
               key={`search-${String(index)}`}
@@ -620,11 +818,35 @@ export function App() {
                     // Close the sheet (unmounting the panel also cancels and
                     // invalidates any in-flight scan), then open the result
                     // through the SAME session-open path as the chat list.
+                    // If the result belongs to another project, select that
+                    // project first so identical titles/sessions stay isolated.
                     closeTopOverlay();
-                    if (chatWorkspaceId !== workspaceId) {
-                      setChatWorkspaceId(workspaceId);
-                    }
-                    setPendingSession({ workspaceId, sessionId });
+                    void (async () => {
+                      try {
+                        if (storage !== null) {
+                          const fresh = await storage.store.get(workspaceId);
+                          const entry = fresh.document.sessionIndex.find(
+                            (item) => item.id === sessionId,
+                          );
+                          if (
+                            entry !== undefined &&
+                            entry.projectId !== fresh.document.lastActiveProjectId
+                          ) {
+                            const selected = selectProject(fresh.document, entry.projectId);
+                            if (selected.ok) {
+                              await storage.store.update(selected.document, fresh.revision);
+                              await reloadWorkspaces();
+                            }
+                          }
+                        }
+                      } catch {
+                        setErrorKey('error.generic');
+                      }
+                      if (chatWorkspaceId !== workspaceId) {
+                        setChatWorkspaceId(workspaceId);
+                      }
+                      setPendingSession({ workspaceId, sessionId });
+                    })();
                   }}
                 />
               ) : null}

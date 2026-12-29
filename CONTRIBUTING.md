@@ -3,16 +3,19 @@
 Read [`AGENTS.md`](AGENTS.md) first: it carries the repository boundaries, the product authority and
 the stop-don't-improvise rule. This file covers the mechanics of a change.
 
-Re-verified against the F0 close-out requirements and the F1 rows: this worktree is uncommitted and
-worktree-only. The F0 guards (`check:repo`, `check:fixtures`, `check:guards`) are wired in
-`package.json` now; until a hosted CI run exists, every guard result is a local result, reported
-with its real exit code and never as a hosted-CI or device pass. F1 evidence lives in
-[`docs/acceptance/F1.md`](docs/acceptance/F1.md).
+Re-verified against the F0/F1 packets and the family-chat candidate: this worktree is uncommitted and
+worktree-only. The guards (`check:repo`, `check:fixtures`, `check:guards`) are wired in
+`package.json`; until a hosted CI run exists, every guard result is a local result, reported with its
+real exit code and never as a hosted-CI or device pass. Evidence lives in
+[`docs/acceptance/F0.md`](docs/acceptance/F0.md) and
+[`docs/acceptance/family-chat.md`](docs/acceptance/family-chat.md).
 
 ## Branch and pull-request flow — pending (H3)
 
-There is **no remote and no hosted CI** today, and the branch/PR flow is **pending the H3 gate**
-(remote creation, license/notice decision and hosted checks). Until H3 is recorded:
+A local `origin` remote is configured (`https://github.com/dieuluucanh/pi-mobile.git`, recorded in
+Entry 35 without any push), there is **no hosted-CI run**, and the branch/PR flow is **pending the
+H3 gate** (license/notice review, hosted checks, publication rights and owner publication). Until H3
+is recorded:
 
 - Work from a local branch, or from the working tree, and keep the change reviewable by path.
 - Do not assume a protected branch, a PR template, a status check or an automatic merge.
@@ -75,8 +78,8 @@ Fixtures are reviewed data, not scratch space.
 
 ### Reviewed exception table
 
-The scanner-positive corpus is pinned by `fixtures/security/exceptions.json`, which **does not exist
-yet**: it lands with the fixture guard. Its shape is fixed in advance — one entry per expected
+The scanner-positive corpus is pinned by `fixtures/security/exceptions.json` (9 reviewed exact
+path/rule/hash entries for the 8 declared payload files). Its shape is fixed — one entry per expected
 finding, with the exact target-relative `path`, the `rule` id and the fixture's raw-byte SHA-256,
 sorted by path then rule. The table must contain no excerpts, no basename or prefix allowances and no
 exempt directory.
@@ -112,8 +115,8 @@ These are the non-negotiable compatibility rules (details in
   metadata. Platform entry isolation is enforced: the neutral root entry may not import Node, Expo,
   IndexedDB or `@noble/ciphers`, and `./web`, `./expo` and `./node` may not be pulled into each
   other's bundles. The vault record is
-  [`docs/adr/0004-vault.md`](docs/adr/0004-vault.md) (status `Proposed` until a recorded human
-  approval; never infer acceptance).
+  [`docs/adr/0004-vault.md`](docs/adr/0004-vault.md) (Accepted, amended by ADR 0006 for Web key
+  custody; never infer approval for a new change).
 
 ## No real secrets or user data
 
@@ -139,8 +142,8 @@ corepack pnpm test
 corepack pnpm check:docs
 ```
 
-Add the guards that own the area you touched. The first three rows are the repository, fixture and
-guard-self-check entries that land later in F0; until those scripts exist, run the checks that do.
+Add the guards that own the area you touched. The repository, fixture and guard-self-check scripts
+are wired and runnable locally.
 
 | Change                           | Also run                                                                     |
 | -------------------------------- | ---------------------------------------------------------------------------- |
@@ -158,7 +161,8 @@ Rules for verification evidence:
 - A check that prints a pass but does not exit is a failure.
 - Do not report a local command as a hosted-CI, device, Hermes or Pages result.
 - Keep evidence labelled by what it ran against: **worktree-only**, **index**, or a human gate.
-- Append results to [`docs/acceptance/F0.md`](docs/acceptance/F0.md); do not rewrite its history.
+- Append results to the appropriate acceptance packet (for current work,
+  [`docs/acceptance/family-chat.md`](docs/acceptance/family-chat.md)); do not rewrite its history.
 
 ## Review checklist
 

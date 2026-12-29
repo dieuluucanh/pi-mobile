@@ -218,6 +218,28 @@ describe('buildAnthropicMessagesRequest', () => {
     expect(mapped.headers['anthropic-version']).toBe('2023-06-01');
   });
 
+  it('copies only the reviewed non-secret direct-browser header when configured', () => {
+    const mapped = buildAnthropicMessagesRequest(
+      request({
+        provider: {
+          ...PROVIDER,
+          headers: {
+            'Anthropic-Version': '2023-06-01',
+            'Anthropic-Dangerous-Direct-Browser-Access': 'true',
+            'x-not-reviewed': 'ignored',
+          },
+        },
+      }),
+      credentials(),
+    );
+    expect(mapped.headers['anthropic-version']).toBe('2023-06-01');
+    expect(mapped.headers['anthropic-dangerous-direct-browser-access']).toBe('true');
+    expect('x-not-reviewed' in mapped.headers).toBe(false);
+
+    const absent = buildAnthropicMessagesRequest(request(), credentials());
+    expect('anthropic-dangerous-direct-browser-access' in absent.headers).toBe(false);
+  });
+
   it('copies anthropic-version from the provider option when present', () => {
     const mapped = buildAnthropicMessagesRequest(
       request({ provider: { ...PROVIDER, options: { 'anthropic-version': '2024-01-01' } } }),

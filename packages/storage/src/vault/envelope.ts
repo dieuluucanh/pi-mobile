@@ -130,7 +130,22 @@ export interface SecureStoreVaultEnvelope {
   readonly verifier: EnvelopeCiphertext;
 }
 
-export type VaultEnvelope = PassphraseVaultEnvelope | SecureStoreVaultEnvelope;
+/**
+ * Origin-scoped, non-extractable WebCrypto history key envelope (ADR 0006).
+ *
+ * The key handle names a non-extractable CryptoKey record in IndexedDB; the
+ * envelope stores only the opaque handle and verifier. It is a distinct key
+ * class from the passphrase credential vault and never opens a credential.
+ */
+export interface HistoryKeyVaultEnvelope {
+  readonly version: typeof VAULT_ENVELOPE_VERSION;
+  readonly keySource: 'history-key';
+  readonly keyHandle: string;
+  readonly verifier: EnvelopeCiphertext;
+}
+
+export type VaultEnvelope =
+  PassphraseVaultEnvelope | SecureStoreVaultEnvelope | HistoryKeyVaultEnvelope;
 
 /** Stable key-handle bounds; a handle is an opaque platform key id. */
 export const VAULT_KEY_HANDLE_MIN_LENGTH = 1 as const;
@@ -294,6 +309,16 @@ export function parseVaultEnvelope(raw: string): VaultEnvelope {
     return {
       version: VAULT_ENVELOPE_VERSION,
       keySource: 'secure-store',
+      keyHandle: parseKeyHandle(record['keyHandle']),
+      verifier: parseVerifier(record['verifier']),
+    };
+  }
+
+  if (keySource === 'history-key') {
+    exactKeys(record, ['version', 'keySource', 'keyHandle', 'verifier']);
+    return {
+      version: VAULT_ENVELOPE_VERSION,
+      keySource: 'history-key',
       keyHandle: parseKeyHandle(record['keyHandle']),
       verifier: parseVerifier(record['verifier']),
     };

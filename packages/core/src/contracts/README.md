@@ -9,7 +9,7 @@ fixed constants and the typed `parse*`/`resolveConfig` entry points only.
 
 | Kind            | Value                                           |
 | --------------- | ----------------------------------------------- |
-| Product schema  | `schemaVersion: 1` (`PRODUCT_SCHEMA_VERSION`)   |
+| Product schema  | `schemaVersion: 2` (`PRODUCT_SCHEMA_VERSION`)   |
 | Pi release      | independent; no Pi tag is encoded in a contract |
 | Database schema | independent; F1 owns it                         |
 | Package version | independent                                     |
@@ -28,16 +28,16 @@ records have no version dispatch).
 
 ## Contracts
 
-| Contract         | Shape (closed)                                                                                                                                                                                                                            | Public parse                 |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| Workspace        | `schemaVersion`, `workspace_id` (UUID), `name`, `icon`, `source` (`pi-folder`/`git`/`manual`), defaults, prompt, `instructions.agentsMd`/`notes`, `memoryScope` (ceiling), optional `memory` (request), `sessionIndex`, `trust`, `policy` | `parseWorkspaceDocument`     |
-| Provider         | `id`, `name`, `baseUrl`, `api` (`openai-completions`/`openai-responses`/`anthropic-messages`), `headers`, `options`, branded `credentials` `SecretRef` slots, `allowLanHttp` (default `false`)                                            | `parseProviderDocument`      |
-| Model            | `id`, `provider`, `input` (text/image/audio/video/file), `contextWindow`, `maxOutputTokens` (≤ context), thinking map, optional cost, `source` (`declared`/`probed`/`user`)                                                               | `parseModelDocument`         |
-| Profile/use case | `profile_id`, `name`, default/fallback model, system prompt, memory/tool/preprocessing policy data                                                                                                                                        | `parseProfileDocument`       |
-| Memory           | `id`, `kind`, workspace/global scope, title/body, provenance, tags, confidence, pinned, flat inert `extensions`                                                                                                                           | `parseMemoryDocument`        |
-| Config layer     | Closed v1 override allowlist: provider/model/profile/use-case refs, thinking, fallbacks, prompt, memory, tool/preprocessing policy data                                                                                                   | `parseConfigLayerDocument`   |
-| Config catalog   | `schemaVersion`, `providers[]`, `models[]`; every provider is validated before selection                                                                                                                                                  | `parseConfigCatalogDocument` |
-| Effective config | `resolveConfig` result (see below)                                                                                                                                                                                                        | `resolveConfig`              |
+| Contract         | Shape (closed)                                                                                                                                                                                                                                                                                                                                                                                    | Public parse                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| Workspace        | `schemaVersion`, `workspace_id` (UUID), `name`, `icon`, `source` (`pi-folder`/`git`/`manual`), defaults, prompt, `instructions.agentsMd`/`notes`, `memoryScope` (ceiling), optional `memory` (request), `projects` (UUID id, name, archive, instructions, closed defaults), `defaultProjectId`, `lastActiveProjectId`, `sessionIndex` (each entry has exactly one `projectId`), `trust`, `policy` | `parseWorkspaceDocument`     |
+| Provider         | `id`, `name`, `baseUrl`, `api` (`openai-completions`/`openai-responses`/`anthropic-messages`), `headers`, `options`, branded `credentials` `SecretRef` slots, `allowLanHttp` (default `false`)                                                                                                                                                                                                    | `parseProviderDocument`      |
+| Model            | `id`, `provider`, `input` (text/image/audio/video/file), `contextWindow`, `maxOutputTokens` (≤ context), thinking map, optional cost, `source` (`declared`/`probed`/`user`)                                                                                                                                                                                                                       | `parseModelDocument`         |
+| Profile/use case | `profile_id`, `name`, default/fallback model, system prompt, memory/tool/preprocessing policy data                                                                                                                                                                                                                                                                                                | `parseProfileDocument`       |
+| Memory           | `id`, `kind`, workspace/global scope, title/body, provenance, tags, confidence, pinned, flat inert `extensions`                                                                                                                                                                                                                                                                                   | `parseMemoryDocument`        |
+| Config layer     | Closed v2 override allowlist: provider/model/profile/use-case refs, thinking, fallbacks, prompt, memory, tool/preprocessing policy data                                                                                                                                                                                                                                                           | `parseConfigLayerDocument`   |
+| Config catalog   | `schemaVersion`, `providers[]`, `models[]`; every provider is validated before selection                                                                                                                                                                                                                                                                                                          | `parseConfigCatalogDocument` |
+| Effective config | `resolveConfig` result (see below)                                                                                                                                                                                                                                                                                                                                                                | `resolveConfig`              |
 
 `workspace.json` is the portable workspace manifest. It is **not** an archive
 manifest: F5 derives archive roles, counts, hashes and materialization
@@ -146,9 +146,11 @@ qualification and order are preserved. Catalog
 and keys, never a URL, endpoint fragment or first/last winner. No fallback is
 selected, retargeted or authorized in F0.
 
-## v0 workspace upgrade
+## v0/v1 workspace upgrade
 
-`schemaVersion: 0` applies one explicit, pure upgrade before v1 validation:
+`parseWorkspaceDocument` accepts shipped `schemaVersion: 1`, upgrades it purely to `schemaVersion: 2` (one default project named "My chats", `defaultProjectId` and `lastActiveProjectId` pointing to it, and `projectId` on every original session index entry preserving ids, order, titles, archive flags and all other workspace fields), then fully revalidates as v2. Project ids are validated unique; default/last-active and session references must resolve inside the same workspace. Imports and project defaults never grant capabilities: project defaults use the same closed override allowlist with no provider record, URL, LAN consent, credential, trust or execution permission, and memory cannot exceed the workspace ceiling. Config layer and catalog documents written at v1 receive the same pure version bump to v2. The parser refuses newer versions closed and never mutates its input.
+
+`schemaVersion: 0` applies one explicit, pure upgrade before v1 -> v2 validation:
 
 - copies only the closed v1 allowlist into a fresh value;
 - missing/unknown `trust` becomes `untrusted`;

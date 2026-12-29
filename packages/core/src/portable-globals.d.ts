@@ -9,6 +9,7 @@
  */
 declare class URL {
   constructor(input: string);
+  readonly href: string;
   readonly origin: string;
   readonly protocol: string;
   readonly username: string;

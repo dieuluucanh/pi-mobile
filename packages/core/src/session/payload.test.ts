@@ -13,12 +13,41 @@ import {
   SESSION_WORKSPACE_CWD_PREFIX,
   appendAssistantMessage,
   appendMessage,
+  appendModelChoiceChanges,
   createSessionPayload,
   decodeSessionPayload,
   encodeSessionPayload,
+  readSessionMetadata,
+  sessionAssistantIdentity,
+  sessionAssistantLabel,
+  sessionContextEntryIds,
   sessionTitle,
   type SessionPayload,
+  appendModelChange,
+  appendThinkingLevelChange,
+  sessionModelSelection,
+  sessionChoiceFromPayload,
+  piThinkingLevelFor,
 } from './payload.js';
+import {
+  SESSION_METADATA_VERSION,
+  parseMemoryDocument,
+  parseSessionMetadataDocument,
+  parseWorkspaceDocument,
+} from '../contracts/index.js';
+import {
+  buildMemoryContext,
+  encodeMemoryDocument,
+  scanMemoryRecords,
+  type MemoryDocumentSource,
+} from '../memory/index.js';
+import {
+  UNCONFIGURED_PROVIDER_CATALOG,
+  WORKSPACE_DATA_BEGIN,
+  WORKSPACE_DATA_END,
+  createChatSession,
+  resolveUseCase,
+} from '../use-cases/index.js';
 import * as sessionApi from './index.js';
 import * as coreApi from '../index.js';
 
@@ -542,11 +571,297 @@ describe('sessionTitle', () => {
   });
 });
 
+describe('context provenance reproduction (1.4)', () => {
+  it('does not derive the title from context-only notes and memory before the first typed turn', async () => {
+    const workspaceId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+    const workspace = parseWorkspaceDocument({
+      schemaVersion: 1,
+      workspace_id: workspaceId,
+      name: 'Context workspace',
+      instructions: {
+        agentsMd: 'Prefer short answers.',
+        notes: 'Workspace-only internal note.',
+      },
+    });
+    if (!workspace.ok) {
+      throw new Error('test workspace is invalid');
+    }
+    const memoryRecord = parseMemoryDocument({
+      id: 'mem-0001',
+      kind: 'fact',
+      scope: { kind: 'workspace', workspaceId },
+      title: 'Remembered preference',
+      body: 'The user likes quiet mornings.',
+      provenance: { source: 'user', sessionId: 'session-1', createdAt: CREATED_AT },
+      tags: ['preference'],
+      confidence: 0.8,
+      pinned: false,
+      extensions: {},
+    });
+    if (!memoryRecord.ok) {
+      throw new Error('test memory is invalid');
+    }
+    const source = (async function* (): AsyncGenerator<MemoryDocumentSource> {
+      yield {
+        ref: { workspaceId, memoryId: 'mem-0001', revision: 1 },
+        document: encodeMemoryDocument(memoryRecord.value),
+      };
+    })();
+    const memory = await buildMemoryContext(await scanMemoryRecords(source));
+
+    const chat = createChatSession({
+      workspace: workspace.value,
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
+      useCaseId: 'general',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+      memory,
+    });
+
+    // Both supplied context entries are user-role, but neither is authored by
+    // the person. Before the fix the workspace framing notice became the title.
+    expect(sessionTitle(chat.payload)).toBe(SESSION_TITLE_FALLBACK);
+    const metadata = readSessionMetadata(chat.payload);
+    expect(metadata.ok).toBe(true);
+    if (metadata.ok && metadata.value !== null) {
+      expect(metadata.value.schemaVersion).toBe(SESSION_METADATA_VERSION);
+      expect(metadata.value.contextEntryIds).toHaveLength(2);
+      expect(metadata.value.assistant).toEqual({ id: 'general', version: 1 });
+    }
+    expect(sessionContextEntryIds(chat.payload)).toHaveLength(2);
+    expect(sessionAssistantIdentity(chat.payload)).toEqual({ id: 'general', version: 1 });
+    expect(sessionAssistantLabel(chat.payload)).toBe('General');
+  });
+
+  it('derives a bounded title from the first authored turn and keeps delimiters ordinary', async () => {
+    const workspaceId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+    const workspace = parseWorkspaceDocument({
+      schemaVersion: 1,
+      workspace_id: workspaceId,
+      name: 'Context workspace',
+      instructions: { agentsMd: null, notes: 'Workspace-only note.' },
+    });
+    if (!workspace.ok) {
+      throw new Error('test workspace is invalid');
+    }
+    const chat = createChatSession({
+      workspace: workspace.value,
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
+      useCaseId: 'general',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+    });
+    const contextIds = sessionContextEntryIds(chat.payload);
+    expect(contextIds).toHaveLength(1);
+
+    const delimiterTurn = `${WORKSPACE_DATA_BEGIN} typed by the person ${WORKSPACE_DATA_END}`;
+    const typed = appendMessage(chat.payload, {
+      role: 'user',
+      text: delimiterTurn,
+      now: LATER,
+    });
+    expect(sessionContextEntryIds(typed)).toEqual(contextIds);
+    expect(sessionTitle(typed)).toBe(delimiterTurn);
+
+    const longTurn = 'word '.repeat(SESSION_TITLE_MAX_LENGTH);
+    const bounded = appendMessage(typed, { role: 'user', text: longTurn, now: LATER });
+    expect(sessionTitle(bounded)).toBe(delimiterTurn);
+
+    const boundedContextOnly = appendMessage(chat.payload, {
+      role: 'user',
+      text: longTurn,
+      now: LATER,
+    });
+    const title = sessionTitle(boundedContextOnly);
+    expect(title.length).toBeLessThanOrEqual(SESSION_TITLE_MAX_LENGTH);
+    expect(title.endsWith('…')).toBe(true);
+  });
+
+  it('pins assistant identity/version and keeps labels stable across prompt edits', () => {
+    const workspace = parseWorkspaceDocument({
+      schemaVersion: 1,
+      workspace_id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+      name: 'Assistant workspace',
+    });
+    if (!workspace.ok) {
+      throw new Error('test workspace is invalid');
+    }
+    const researcher = createChatSession({
+      workspace: workspace.value,
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
+      useCaseId: 'researcher',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+    });
+    expect(researcher.assistant).toEqual({ id: 'researcher', version: 1 });
+    expect(sessionAssistantLabel(researcher.payload)).toBe('Researcher');
+
+    // Simulate a translated/edited prompt snapshot: stored identity wins.
+    const translatedEntries = researcher.payload.entries.map((entry) => {
+      if (entry.kind !== 'known' || entry.type !== 'message') {
+        return entry;
+      }
+      const message = (entry.value as PiMessageEntry).message;
+      if (message.role !== 'system') {
+        return entry;
+      }
+      return {
+        ...entry,
+        value: {
+          ...(entry.value as PiMessageEntry),
+          message: { ...message, content: 'Prompt traduit / edited prompt' },
+        },
+      } as PiKnownEntry;
+    });
+    const translated: SessionPayload = {
+      header: researcher.payload.header,
+      entries: translatedEntries,
+    };
+    expect(sessionAssistantIdentity(translated)).toEqual({ id: 'researcher', version: 1 });
+    expect(sessionAssistantLabel(translated)).toBe('Researcher');
+
+    const custom = createChatSession({
+      workspace: workspace.value,
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
+      useCaseId: 'researcher',
+      sessionId: 'session-2',
+      createdAt: CREATED_AT,
+      promptOverride: 'Answer only in bullet points.',
+    });
+    expect(custom.assistant).toEqual({ id: 'custom', version: 1 });
+    expect(custom.activeLabel).toBe('Custom');
+    expect(sessionAssistantLabel(custom.payload)).toBe('Custom');
+  });
+
+  it('resolves legacy payloads deterministically through exact frozen prompts only', () => {
+    for (const id of ['general', 'researcher', 'personal-assistant'] as const) {
+      const resolved = resolveUseCase(id);
+      if (!resolved.ok || resolved.value.profile.systemPrompt === null) {
+        throw new Error('built-in prompt is missing');
+      }
+      let legacy = createSessionPayload({
+        sessionId: `legacy-${id}`,
+        workspaceId: WORKSPACE_ID,
+        createdAt: CREATED_AT,
+      });
+      legacy = appendMessage(legacy, {
+        role: 'system',
+        text: resolved.value.profile.systemPrompt,
+        now: CREATED_AT,
+      });
+      legacy = appendMessage(legacy, { role: 'user', text: 'Hello', now: LATER });
+      expect(sessionAssistantIdentity(legacy)).toEqual({ id, version: 1 });
+      expect(sessionAssistantLabel(legacy)).toBe(sessionAssistantLabel(legacy));
+      expect(sessionAssistantLabel(legacy)).toBe(resolved.value.label);
+    }
+
+    const editedLegacy = appendMessage(
+      createSessionPayload({
+        sessionId: 'legacy-edited',
+        workspaceId: WORKSPACE_ID,
+        createdAt: CREATED_AT,
+      }),
+      { role: 'system', text: 'Translated custom prompt', now: CREATED_AT },
+    );
+    expect(sessionAssistantIdentity(editedLegacy)).toEqual({ id: 'custom', version: 1 });
+    expect(sessionAssistantLabel(editedLegacy)).toBe('Custom');
+  });
+
+  it('round-trips created metadata through the Pi codec byte-identically', () => {
+    const chat = createChatSession({
+      workspace: {
+        schemaVersion: 1,
+        workspace_id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+        name: 'Roundtrip workspace',
+        icon: null,
+        source: null,
+        instructions: { agentsMd: null, notes: 'Roundtrip note' },
+        memoryScope: 'off',
+        sessionIndex: [],
+        trust: 'untrusted',
+        policy: { allowGlobalMemory: false, tools: null, preprocessing: null },
+      },
+      catalog: UNCONFIGURED_PROVIDER_CATALOG,
+      useCaseId: 'researcher',
+      sessionId: 'session-1',
+      createdAt: CREATED_AT,
+    });
+    const first = encodeOk(chat.payload);
+    expect(first).toContain('"piMobile"');
+    const decoded = decodeOk(first);
+    expect(decoded.header).toEqual(chat.payload.header);
+    expect(decoded.entries).toEqual(chat.payload.entries);
+    expect(encodeOk(decoded)).toBe(first);
+    expect(sessionTitle(decoded)).toBe(SESSION_TITLE_FALLBACK);
+    expect(sessionAssistantLabel(decoded)).toBe('Researcher');
+  });
+
+  it('closes session metadata schema parsing against newer versions and unknown fields', () => {
+    const valid = parseSessionMetadataDocument({
+      schemaVersion: SESSION_METADATA_VERSION,
+      contextEntryIds: ['session-1#2'],
+      assistant: { id: 'researcher', version: 1 },
+    });
+    expect(valid.ok).toBe(true);
+
+    const newer = parseSessionMetadataDocument({
+      schemaVersion: SESSION_METADATA_VERSION + 1,
+      contextEntryIds: [],
+      assistant: { id: 'general', version: 1 },
+    });
+    expect(newer.ok).toBe(false);
+    if (!newer.ok) {
+      expect(newer.error).toMatchObject({
+        code: 'UnsupportedSchemaVersion',
+        detail: 'newer-version',
+        path: ['schemaVersion'],
+      });
+    }
+
+    const missing = parseSessionMetadataDocument({
+      contextEntryIds: [],
+      assistant: { id: 'general', version: 1 },
+    });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.error).toMatchObject({
+        code: 'UnsupportedSchemaVersion',
+        detail: 'missing-version',
+      });
+    }
+
+    const unknown = parseSessionMetadataDocument({
+      schemaVersion: 1,
+      contextEntryIds: [],
+      assistant: { id: 'general', version: 1 },
+      extra: true,
+    });
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) {
+      expect(unknown.error.code).toBe('InvalidDocument');
+    }
+
+    const duplicate = parseSessionMetadataDocument({
+      schemaVersion: 1,
+      contextEntryIds: ['session-1#2', 'session-1#2'],
+      assistant: { id: 'general', version: 1 },
+    });
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) {
+      expect(duplicate.error).toMatchObject({
+        code: 'InvalidDocument',
+        detail: 'duplicate',
+        path: ['contextEntryIds', 1],
+      });
+    }
+  });
+});
+
 describe('module boundary', () => {
-  it('imports the Pi codec as its only module', () => {
+  it('imports the Pi codec and contracts as its only dependencies', () => {
     const source: string = readFileSync(new URL('./payload.ts', import.meta.url), 'utf8');
     const specifiers = [...source.matchAll(/from\s+'([^']+)'/gu)].map((match) => match[1]);
-    expect(specifiers).toEqual(['../pi/index.js']);
+    expect(specifiers).toEqual(['../contracts/index.js', '../pi/index.js']);
     expect(source).not.toMatch(/JSON\.(?:parse|stringify)/u);
     expect(source).not.toMatch(/node:/u);
   });
@@ -559,5 +874,79 @@ describe('module boundary', () => {
     expect(sessionApi.sessionTitle).toBeTypeOf('function');
     expect(coreApi.createSessionPayload).toBe(sessionApi.createSessionPayload);
     expect(coreApi.sessionTitle).toBe(sessionApi.sessionTitle);
+  });
+});
+
+describe('model_change and thinking_level_change persistence', () => {
+  it('appends deterministic change entries, keeps native choices and restores them', () => {
+    const base = newPayload();
+    const withUser = appendMessage(base, { role: 'user', text: 'hello', now: LATER });
+    const withModel = appendModelChange(withUser, {
+      provider: 'provider-a',
+      modelId: 'vendor/model',
+      now: LATER,
+    });
+    const withThinking = appendThinkingLevelChange(withModel, {
+      thinkingLevel: 'xhigh',
+      now: LATER,
+    });
+    const changes = withThinking.entries.filter((entry) => entry.kind === 'known');
+    expect(changes.map((entry) => entry.type)).toEqual([
+      'message',
+      'model_change',
+      'thinking_level_change',
+    ]);
+    expect(changes[1]?.value).toMatchObject({
+      type: 'model_change',
+      provider: 'provider-a',
+      modelId: 'vendor/model',
+    });
+    expect(changes[2]?.value).toMatchObject({
+      type: 'thinking_level_change',
+      thinkingLevel: 'xhigh',
+    });
+    expect(sessionModelSelection(withThinking)).toEqual({
+      model: { provider: 'provider-a', model: 'vendor/model' },
+      thinking: { enabled: true, level: 'xhigh' },
+      modelChanged: true,
+      thinkingChanged: true,
+    });
+    expect(sessionChoiceFromPayload(withThinking)).toEqual({
+      provider: 'provider-a',
+      model: 'vendor/model',
+      thinking: { enabled: true, level: 'xhigh' },
+    });
+
+    // Pi round trip preserves the bytes/entries and title derivation.
+    const encoded = encodeSessionPayload(withThinking);
+    expect(encoded.ok).toBe(true);
+    if (encoded.ok) {
+      const decoded = decodeSessionPayload(encoded.value);
+      expect(decoded.ok).toBe(true);
+      if (decoded.ok) {
+        expect(sessionChoiceFromPayload(decoded.value)).toEqual({
+          provider: 'provider-a',
+          model: 'vendor/model',
+          thinking: { enabled: true, level: 'xhigh' },
+        });
+        expect(sessionTitle(decoded.value)).toBe('hello');
+      }
+    }
+  });
+
+  it('maps Provider default and Off through the Pi thinking token', () => {
+    const base = newPayload();
+    const defaults = appendThinkingLevelChange(base, {
+      thinkingLevel: piThinkingLevelFor({ enabled: false }),
+      now: LATER,
+    });
+    expect(sessionModelSelection(defaults).thinking).toEqual({ enabled: false });
+    const off = appendModelChoiceChanges(base, {
+      provider: 'provider-a',
+      model: 'model-a',
+      thinking: { enabled: true, level: 'none' },
+      now: LATER,
+    });
+    expect(sessionModelSelection(off).thinking).toEqual({ enabled: true, level: 'none' });
   });
 });

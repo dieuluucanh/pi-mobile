@@ -19,6 +19,16 @@ export interface VaultScreenProps {
   readonly onUnlock: (passphrase: string) => Promise<void>;
   /** Destructive reset; the caller must have confirmed explicitly. */
   readonly onReset: () => Promise<void>;
+  /**
+   * Explicit-lock state of the automatic origin history key (ADR 0006).
+   * When true the screen offers a transparent unlock of that key instead of
+   * the passphrase form; the key class is never mixed with credentials.
+   */
+  readonly historyLocked?: boolean;
+  readonly onUnlockHistory?: () => Promise<void> | undefined;
+  /** Protected legacy vaults keep a separately labeled temporary chat. */
+  readonly onTemporary?: (() => void) | undefined;
+  readonly showProtectedHint?: boolean;
 }
 
 function passphraseLength(passphrase: string): number {
@@ -93,8 +103,18 @@ function VaultReset({
   );
 }
 
-export function VaultScreen({ state, busy, onCreate, onUnlock, onReset }: VaultScreenProps) {
-  const creating = state === 'new';
+export function VaultScreen({
+  state,
+  busy,
+  onCreate,
+  onUnlock,
+  onReset,
+  historyLocked = false,
+  onUnlockHistory,
+  onTemporary,
+  showProtectedHint = false,
+}: VaultScreenProps) {
+  const creating = state === 'new' && !historyLocked;
   const [passphrase, setPassphrase] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
@@ -130,63 +150,104 @@ export function VaultScreen({ state, busy, onCreate, onUnlock, onReset }: VaultS
 
   const inputId = creating ? 'vault-passphrase-new' : 'vault-passphrase';
 
+  async function handleUnlockHistory(): Promise<void> {
+    if (onUnlockHistory === undefined) {
+      return;
+    }
+    setErrorKey(null);
+    try {
+      await onUnlockHistory();
+    } catch {
+      setErrorKey('error.vaultCorrupted');
+    }
+  }
+
   return (
     <div className="centered">
       <section className="panel panel-narrow stack" aria-labelledby="vault-title">
         <h2 id="vault-title" className="panel-title">
-          {creating ? t('vault.createTitle') : t('vault.unlockTitle')}
+          {historyLocked
+            ? t('boot.historyLockedTitle')
+            : creating
+              ? t('vault.createTitle')
+              : t('vault.unlockTitle')}
         </h2>
-        {creating ? null : <p className="panel-description">{t('vault.locked')}</p>}
-        <form className="stack" onSubmit={(event) => void handleSubmit(event)} noValidate>
-          <div className="field">
-            <label className="field-label" htmlFor={inputId}>
-              {t('vault.passphraseLabel')}
-            </label>
-            <input
-              id={inputId}
-              className="input"
-              type="password"
-              value={passphrase}
-              autoComplete={creating ? 'new-password' : 'current-password'}
-              autoFocus
-              disabled={busy}
-              onChange={(event) => {
-                setPassphrase(event.target.value);
-              }}
-            />
-          </div>
-
-          {creating ? (
+        {historyLocked ? (
+          <p className="panel-description">{t('boot.savedInBrowser')}</p>
+        ) : creating ? null : (
+          <p className="panel-description">{t('vault.locked')}</p>
+        )}
+        {showProtectedHint ? <p className="notice">{t('boot.protectedHint')}</p> : null}
+        {historyLocked ? (
+          <button
+            className="button button-primary"
+            type="button"
+            disabled={busy}
+            onClick={() => void handleUnlockHistory()}
+          >
+            {t('boot.unlockHistory')}
+          </button>
+        ) : (
+          <form className="stack" onSubmit={(event) => void handleSubmit(event)} noValidate>
             <div className="field">
-              <label className="field-label" htmlFor="vault-passphrase-confirmation">
-                {t('vault.confirmPassphraseLabel')}
+              <label className="field-label" htmlFor={inputId}>
+                {t('vault.passphraseLabel')}
               </label>
               <input
-                id="vault-passphrase-confirmation"
+                id={inputId}
                 className="input"
                 type="password"
-                value={confirmation}
-                autoComplete="new-password"
+                value={passphrase}
+                autoComplete={creating ? 'new-password' : 'current-password'}
+                autoFocus
                 disabled={busy}
                 onChange={(event) => {
-                  setConfirmation(event.target.value);
+                  setPassphrase(event.target.value);
                 }}
               />
             </div>
-          ) : null}
 
-          {errorKey !== null ? (
-            <p className="alert" role="alert">
-              {t(errorKey)}
-            </p>
-          ) : null}
+            {creating ? (
+              <div className="field">
+                <label className="field-label" htmlFor="vault-passphrase-confirmation">
+                  {t('vault.confirmPassphraseLabel')}
+                </label>
+                <input
+                  id="vault-passphrase-confirmation"
+                  className="input"
+                  type="password"
+                  value={confirmation}
+                  autoComplete="new-password"
+                  disabled={busy}
+                  onChange={(event) => {
+                    setConfirmation(event.target.value);
+                  }}
+                />
+              </div>
+            ) : null}
 
-          <button className="button button-primary" type="submit" disabled={busy}>
-            {creating ? t('vault.create') : t('vault.unlock')}
-          </button>
-        </form>
+            {errorKey !== null ? (
+              <p className="alert" role="alert">
+                {t(errorKey)}
+              </p>
+            ) : null}
+
+            <button className="button button-primary" type="submit" disabled={busy}>
+              {creating ? t('vault.create') : t('vault.unlock')}
+            </button>
+          </form>
+        )}
 
         {creating ? null : <VaultReset busy={busy} onReset={onReset} />}
+
+        {onTemporary === undefined ? null : (
+          <div className="stack">
+            <p className="notice">{t('boot.protectedHint')}</p>
+            <button className="button" type="button" disabled={busy} onClick={onTemporary}>
+              {t('boot.protectedTemporary')}
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

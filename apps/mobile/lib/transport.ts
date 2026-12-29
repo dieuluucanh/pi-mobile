@@ -17,39 +17,29 @@
 import { fetch as platformFetch } from 'expo/fetch';
 import { Platform } from 'react-native';
 
+import { classifyEndpoint, type ChatStreamTurnInput, type ProviderDocument } from '@pi-mobile/core';
 import {
-  CHAT_TRANSPORT_LIMITS,
-  CHAT_TRANSPORT_TIMEOUTS,
-  classifyEndpoint,
-  prepareChatStream,
-  type ChatStreamTurnInput,
-  type ProviderDocument,
-} from '@pi-mobile/core';
-import {
-  createExpoConnectionDriver,
-  createExpoPeerVerifier,
-  createExpoProviderCheckRuntime,
-  createProtocolBinding,
-  createProviderCheckTransport,
-  createProviderMetadataTransport,
-  runTransportPipeline,
+  createExpoTransportComposition,
   type ConnectionDriver,
   type ExpoFetchLike,
   type PeerVerifier,
+  type ProviderCheckTimer,
   type ProviderCheckTransport,
   type ProviderMetadataTransport,
-  type TimerPort,
+  type ProviderModelListingTransport,
 } from '@pi-mobile/storage/expo';
 
 /** The composed mobile transport ports plus the origin the UI may display. */
 export interface MobileTransport {
   readonly driver: ConnectionDriver;
   readonly verifier: PeerVerifier;
-  readonly timers: TimerPort;
+  readonly timers: ProviderCheckTimer;
   /** One bounded, user-triggered Test request. */
   readonly check: ProviderCheckTransport;
   /** One bounded metadata Probe request, only after a successful Test. */
   readonly metadata: ProviderMetadataTransport;
+  /** One explicit user-initiated bounded List models sequence. */
+  readonly list: ProviderModelListingTransport;
   /** One bounded streaming chat turn, never retried here. */
   streamChat(input: ChatStreamTurnInput): Promise<void>;
   /**
@@ -66,7 +56,7 @@ function destinationOrigin(provider: ProviderDocument): string | null {
   return classified.decision === 'allow' ? classified.origin : null;
 }
 
-function hostTimers(): TimerPort {
+function hostTimers(): ProviderCheckTimer {
   return {
     setTimeout: (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
     clearTimeout: (handle) => {
@@ -92,46 +82,19 @@ export function createMobileTransport(): MobileTransport {
   // SAFETY: `expo/fetch` is the streaming fetch the shell must inject; the
   // storage driver declares only the response/init surface it actually reads.
   const fetchImpl = platformFetch as unknown as ExpoFetchLike<AbortSignal>;
-  const cleartextPermitted = mobileCleartextPermitted();
-  const verifier = createExpoPeerVerifier({ cleartextPermitted });
-  const runtime = createExpoProviderCheckRuntime<AbortSignal>({ fetch: fetchImpl, verifier });
-  const driver = createExpoConnectionDriver<AbortSignal>({ fetch: fetchImpl, cleartextPermitted });
-  const timers = hostTimers();
+  const composition = createExpoTransportComposition<AbortSignal>({
+    fetch: fetchImpl,
+    cleartextPermitted: mobileCleartextPermitted(),
+    timers: hostTimers(),
+  });
   return {
-    driver,
-    verifier,
-    timers,
-    check: createProviderCheckTransport(runtime),
-    metadata: createProviderMetadataTransport(runtime),
-    async streamChat(input: ChatStreamTurnInput): Promise<void> {
-      const prepared = await prepareChatStream(input);
-      if (!prepared.ok) {
-        input.onEvent({ type: 'error', error: prepared.error });
-        return;
-      }
-      await runTransportPipeline(
-        {
-          provider: input.provider,
-          classification: prepared.classification,
-          request: {
-            url: prepared.plan.url,
-            method: prepared.plan.method,
-            headers: prepared.plan.headers,
-            body: prepared.plan.body,
-          },
-          protocol: createProtocolBinding(prepared.plan),
-          signal: input.signal,
-          onEvent: input.onEvent,
-        },
-        {
-          driver,
-          verifier,
-          timers,
-          timeouts: CHAT_TRANSPORT_TIMEOUTS,
-          limits: CHAT_TRANSPORT_LIMITS,
-        },
-      );
-    },
+    driver: composition.driver,
+    verifier: composition.verifier,
+    timers: composition.timers,
+    check: composition.check,
+    metadata: composition.metadata,
+    list: composition.list,
+    streamChat: (input) => composition.streamChat(input),
     destinationOrigin,
   };
 }

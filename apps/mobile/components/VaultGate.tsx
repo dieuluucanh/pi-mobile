@@ -31,12 +31,12 @@ import {
 import { tokens } from '../tokens';
 
 export function VaultGate() {
-  const { storage, vaultState, refreshVaultState } = useStorageContext();
+  const { storage, vaultState, boot, refreshVaultState } = useStorageContext();
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
   const [confirmingReset, setConfirmingReset] = useState(false);
   const headingRef = useAccessibilityFocus<View>(
-    `${vaultState}:${errorKey === null ? 'ok' : errorKey}`,
+    `${vaultState}:${boot?.decision.reason ?? 'ok'}:${errorKey === null ? 'ok' : errorKey}`,
   );
 
   async function run(action: () => Promise<void>): Promise<void> {
@@ -69,9 +69,9 @@ export function VaultGate() {
     if (storage === null) {
       return;
     }
-    void run(() =>
-      storage.vault.unlock({ keySource: 'secure-store', keyHandle: MOBILE_VAULT_KEY_HANDLE }),
-    );
+    void run(async () => {
+      await storage.unlockSecureStore();
+    });
   }
 
   function handleReset(): void {
@@ -88,7 +88,23 @@ export function VaultGate() {
     });
   }
 
-  const creating = vaultState === 'new';
+  const recovering = boot?.decision.kind === 'recovery';
+  const protectedLegacy = boot?.decision.kind === 'protected';
+  const creating = vaultState === 'new' && !recovering && !protectedLegacy;
+  const stateMessageKey: MessageKey | null =
+    boot?.decision.reason === 'device-locked'
+      ? 'boot.deviceLocked'
+      : boot?.decision.reason === 'restored-database'
+        ? 'boot.restoredDatabase'
+        : boot?.decision.reason === 'missing-key'
+          ? 'vault.secureKeyMissing'
+          : recovering
+            ? 'boot.recoveryHint'
+            : protectedLegacy
+              ? 'vault.unavailable'
+              : errorKey === 'vault.secureKeyMissing'
+                ? 'vault.secureKeyMissing'
+                : null;
   const resetBlock = confirmingReset ? (
     <View style={styles.stack} accessibilityRole="none">
       <AlertText>{t('vault.resetConfirm')}</AlertText>
@@ -123,8 +139,8 @@ export function VaultGate() {
         <BodyText>
           {creating
             ? t('vault.create')
-            : errorKey === 'vault.secureKeyMissing'
-              ? t('vault.secureKeyMissing')
+            : stateMessageKey !== null
+              ? t(stateMessageKey)
               : t('vault.unlock')}
         </BodyText>
 
@@ -133,6 +149,7 @@ export function VaultGate() {
         <PrimaryButton
           label={creating ? t('vault.create') : t('vault.unlock')}
           busy={busy}
+          disabled={recovering || protectedLegacy}
           onPress={creating ? handleCreate : handleUnlock}
         />
 

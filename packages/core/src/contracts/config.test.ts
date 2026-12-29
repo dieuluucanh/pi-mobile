@@ -787,3 +787,183 @@ describe('resolveConfig catalog validation and nonmutation', () => {
     expect(value.preprocessing.requested).toBeNull();
   });
 });
+
+describe('resolveConfig project defaults overlay', () => {
+  const DEFAULT_PROJECT = '55555555-5555-4555-8555-555555555555';
+  const SECOND_PROJECT = '66666666-6666-4666-8666-666666666666';
+
+  function projectWorkspace(overrides: JsonRecord = {}): JsonRecord {
+    return {
+      schemaVersion: 2,
+      workspace_id: WORKSPACE_ID,
+      name: 'Workspace with projects',
+      provider: 'local-openai',
+      model: { provider: 'local-openai', model: 'tiny-text' },
+      memoryScope: 'workspace',
+      projects: [
+        {
+          id: DEFAULT_PROJECT,
+          name: 'My chats',
+          archived: false,
+          instructions: { agentsMd: null, notes: null },
+          defaults: {
+            thinking: { enabled: true, level: 'low' },
+            profile: 'project-profile',
+            memory: 'workspace',
+          },
+        },
+        {
+          id: SECOND_PROJECT,
+          name: 'School',
+          archived: false,
+          instructions: { agentsMd: null, notes: null },
+          defaults: { systemPrompt: 'School prompt' },
+        },
+      ],
+      defaultProjectId: DEFAULT_PROJECT,
+      lastActiveProjectId: SECOND_PROJECT,
+      ...overrides,
+    };
+  }
+
+  it('applies the default project overlay inside the workspace layer and selects explicit projectId', () => {
+    const defaults = okValue(
+      resolve({
+        workspace: projectWorkspace(),
+        catalog: catalog(),
+      }),
+    );
+    expect(defaults.projectId).toBe(DEFAULT_PROJECT);
+    expect(defaults.thinking).toEqual({ enabled: true, level: 'low' });
+    expect(defaults.profile).toBe('project-profile');
+    expect(defaults.memory).toEqual({ scope: 'workspace', capture: false, writes: false });
+
+    const school = okValue(
+      resolve({
+        workspace: projectWorkspace(),
+        catalog: catalog(),
+        projectId: SECOND_PROJECT,
+      }),
+    );
+    expect(school.projectId).toBe(SECOND_PROJECT);
+    expect(school.systemPrompt).toBe('School prompt');
+    expect(school.profile).toBeNull();
+  });
+
+  it('refuses project defaults that would widen memory or provider reach', () => {
+    const memory = errorOf(
+      resolve({
+        workspace: projectWorkspace({
+          memoryScope: 'off',
+          lastActiveProjectId: DEFAULT_PROJECT,
+          projects: [
+            {
+              id: DEFAULT_PROJECT,
+              name: 'My chats',
+              archived: false,
+              instructions: { agentsMd: null, notes: null },
+              defaults: { memory: 'workspace' },
+            },
+          ],
+        }),
+        catalog: catalog(),
+      }),
+    );
+    expect(memory).toMatchObject({
+      code: 'ScopeCeilingExceeded',
+      path: ['workspace', 'project', 'memory'],
+      detail: 'ceiling',
+    });
+
+    const provider = errorOf(
+      resolve({
+        workspace: projectWorkspace({
+          lastActiveProjectId: DEFAULT_PROJECT,
+          projects: [
+            {
+              id: DEFAULT_PROJECT,
+              name: 'My chats',
+              archived: false,
+              instructions: { agentsMd: null, notes: null },
+              defaults: { provider: 'backup-anthropic' },
+            },
+          ],
+        }),
+        catalog: catalog(),
+      }),
+    );
+    expect(provider).toMatchObject({
+      code: 'ScopeCeilingExceeded',
+      path: ['workspace', 'project', 'provider'],
+      detail: 'ceiling',
+    });
+  });
+
+  it('refuses unknown project ids and authority fields in project defaults', () => {
+    expect(
+      errorOf(
+        resolve({
+          workspace: projectWorkspace(),
+          catalog: catalog(),
+          projectId: '99999999-9999-4999-8999-999999999999',
+        }),
+      ),
+    ).toMatchObject({
+      code: 'UnknownProjectId',
+      detail: 'missing-reference',
+      path: ['projectId'],
+    });
+
+    for (const forbidden of [
+      { allowLanHttp: true },
+      { trust: 'trusted' },
+      { baseUrl: 'https://example.com' },
+      { credentials: { apiKey: 'sref_abcdefghijklmnop' } },
+    ]) {
+      expect(
+        errorOf(
+          resolve({
+            workspace: projectWorkspace({
+              lastActiveProjectId: DEFAULT_PROJECT,
+              projects: [
+                {
+                  id: DEFAULT_PROJECT,
+                  name: 'My chats',
+                  archived: false,
+                  instructions: { agentsMd: null, notes: null },
+                  defaults: forbidden,
+                },
+              ],
+            }),
+            catalog: catalog(),
+          }),
+        ).code,
+      ).toBe('InvalidDocument');
+    }
+
+    const tools = okValue(
+      resolve({
+        workspace: projectWorkspace({
+          lastActiveProjectId: DEFAULT_PROJECT,
+          projects: [
+            {
+              id: DEFAULT_PROJECT,
+              name: 'My chats',
+              archived: false,
+              instructions: { agentsMd: null, notes: null },
+              defaults: {
+                tools: { enabled: true },
+                preprocessing: { enabled: true, label: 'x' },
+                provider: null,
+                model: null,
+              },
+            },
+          ],
+        }),
+        catalog: catalog(),
+      }),
+    );
+    expect(tools.tools.execution).toBe(false);
+    expect(tools.preprocessing.execution).toBe(false);
+  });
+});

@@ -1,4 +1,7 @@
 {
-  "schemaVersion": 1,
-  "thinking": { "enabled": true, "level": "high" }
+  "schemaVersion": 2,
+  "thinking": {
+    "enabled": true,
+    "level": "high"
+  }
 }

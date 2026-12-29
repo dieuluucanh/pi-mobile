@@ -88,6 +88,8 @@ describe('transport error codes', () => {
       'HttpStatus',
       'MalformedStream',
       'ResponseTooLarge',
+      'RequestTooLarge',
+      'InvalidRequest',
       'Network',
       'MissingSecret',
       'UnsupportedProtocol',
@@ -174,6 +176,18 @@ describe('normalized stream events', () => {
       { type: 'text-delta', text: 'a' },
       { type: 'thinking-delta', thinking: 'b' },
       { type: 'usage', usage: { input: 1, output: 2, totalTokens: 3 } },
+      { type: 'search-call' },
+      { type: 'search-status', status: 'searching' },
+      {
+        type: 'source-annotation',
+        annotation: {
+          version: 1,
+          title: 'Source',
+          url: 'https://sources.example/a',
+          startIndex: 0,
+          endIndex: 1,
+        },
+      },
       { type: 'stop', reason: 'stop' },
       { type: 'error', error: createTransportError('Timeout') },
     ];

@@ -230,3 +230,36 @@ export async function resolveProviderCredentials(
 
   return missingSecret();
 }
+
+/**
+ * Build transport credentials from an ephemeral caller-supplied secret held
+ * only for one explicit operation (for example List models before Connect).
+ *
+ * The buffer is zero-filled on every path, like a value read from a
+ * `SecretSource`; the caller must copy bytes it still needs afterwards. No
+ * secret or reference is returned or stored.
+ */
+export function createEphemeralCredentials(
+  protocol: ProviderProtocol,
+  bytes: Uint8Array,
+): ResolveProviderCredentialsResult {
+  if (!(bytes instanceof Uint8Array)) {
+    return missingSecret();
+  }
+  try {
+    if (bytes.length === 0) {
+      return missingSecret();
+    }
+    const secret = decodeSecret(bytes);
+    if (secret === undefined || secret.length === 0) {
+      return missingSecret();
+    }
+    const header = defaultHeaderName(protocol);
+    return {
+      ok: true,
+      credentials: createCredentials({ [header]: headerValue(header, secret) }),
+    };
+  } finally {
+    bytes.fill(0);
+  }
+}

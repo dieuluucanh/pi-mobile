@@ -33,18 +33,17 @@ import {
 
 /** Vault + workspace + one open chat, WITHOUT a provider (nothing can send). */
 async function openChat(page: Page, workspaceName: string): Promise<void> {
-  await page.goto('/');
   await createE2eVault(page);
   await createE2eWorkspace(page, workspaceName);
   await openE2eWorkspace(page, workspaceName);
   await page.locator('#new-session-use-case').selectOption('general');
   await page.getByRole('button', { name: 'New session' }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
   await expect(page.locator('#chat-message')).toBeVisible();
 }
 
 /** The full fake-provider setup for the tests that stream or Stop. */
 async function openChatWithFakeProvider(page: Page, workspaceName: string): Promise<void> {
-  await page.goto('/');
   await createE2eVault(page);
   await openE2eProviders(page);
   await createE2eProvider(page, {
@@ -58,6 +57,7 @@ async function openChatWithFakeProvider(page: Page, workspaceName: string): Prom
   await openE2eWorkspace(page, workspaceName);
   await page.locator('#new-session-use-case').selectOption('general');
   await page.getByRole('button', { name: 'New session' }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
 }
 
 test('New chat → draft → Settings → Back keeps the draft, the selection and the mounted chat', async ({
@@ -128,7 +128,6 @@ test('narrow widths are single-pane and Escape unwinds drawer with focus back to
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
   await createE2eVault(page);
   await createE2eWorkspace(page, 'Narrow drawer');
   await openE2eWorkspace(page, 'Narrow drawer');
@@ -141,6 +140,7 @@ test('narrow widths are single-pane and Escape unwinds drawer with focus back to
   // The rail's controls are only interactive while the drawer is open.
   await page.locator('#new-session-use-case').selectOption('general');
   await page.getByRole('button', { name: 'New session' }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
   await expect(page.locator('#chat-message')).toBeVisible();
 
   await page.keyboard.press('Escape');
@@ -164,10 +164,8 @@ test('the Settings surface is a labelled dialog listing the levels, and search n
   await expect(dialog).toHaveAttribute('aria-modal', 'true');
   // One level down: Workspaces (the advanced destination) is reachable.
   await expect(dialog.getByRole('button', { name: 'Workspaces' })).toBeVisible();
-  // Honest pending capabilities: nothing pretends an export happened.
-  await expect(
-    dialog.getByText('Import and export are not available yet. Nothing has been exported.'),
-  ).toBeVisible();
+  // Preview-first import/export is reachable one level down from Settings.
+  await expect(dialog.getByRole('button', { name: 'Import & export' })).toBeVisible();
   await page
     .getByRole('dialog', { name: 'Settings' })
     .getByRole('button', { name: 'Close' })
@@ -213,7 +211,6 @@ test('no horizontal page overflow at 320, 390, 768 or 1440 px; the two-pane rail
 
 test('narrow widths keep a visible, reachable Stop while a turn is in flight', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
   await createE2eVault(page);
   await openE2eProviders(page);
   await createE2eProvider(page, {
@@ -229,6 +226,7 @@ test('narrow widths keep a visible, reachable Stop while a turn is in flight', a
   await page.getByRole('button', { name: 'Open menu' }).click();
   await page.locator('#new-session-use-case').selectOption('general');
   await page.getByRole('button', { name: 'New session' }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
   await page.getByRole('button', { name: 'Close menu' }).click();
 
   await page.locator('#chat-message').fill('stream on the phone');
@@ -272,7 +270,10 @@ test('200% text does not clip the composer or the rail, and the measured session
     );
   });
 
-  await page.addStyleTag({ content: 'html { zoom: 2; }' });
+  // Set zoom through CSSOM; the production CSP forbids inline <style> tags.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('zoom', '2');
+  });
 
   const composerBox = await page.locator('#chat-message').boundingBox();
   expect(composerBox, 'composer keeps a real box at 200%').not.toBeNull();

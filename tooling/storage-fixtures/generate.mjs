@@ -20,7 +20,11 @@
  * 3. Seeds a fake IndexedDB at revision 1 from the same encrypted rows, runs
  *    the real v1 -> v2 migration for both adapter families, and writes
  *    `v2-store.sqlite.b64` and `v2-store.idb.json`.
- * 4. Records `manifest.json`: per-entry path, bytes, kind and, for SQLite and
+ * 4. Builds the populated revision 3 artifacts (provider catalog + fake
+ *    secret), the empty revision 4 artifacts (attachment tables/stores) and
+ *    the empty revision 5 artifacts (search-audit table/store) through the
+ *    real migrations; writes the v3/v4/v5 files.
+ * 5. Records `manifest.json`: per-entry path, bytes, kind and, for SQLite and
  *    IndexedDB artifacts, the canonical logical SHA-256 (sorted table rows /
  *    canonical JSON). Raw artifact bytes are checked in for tests but are
  *    never compared across environments: the SQLite header embeds the library
@@ -58,13 +62,8 @@ const importDist = (packageDir, entry) => import(pathToFileURL(path.join(package
 
 const { createVault } = await importDist(storageDist, 'index.js');
 const { createNodeSqliteDriver } = await importDist(storageDist, 'node.js');
-const {
-  AAD_DOMAIN,
-  createIndexedDbStore,
-  encodeAad,
-  createWebCryptoCryptoPort,
-  createWebCryptoKdfPort,
-} = await importDist(storageDist, 'web.js');
+const { AAD_DOMAIN, encodeAad, createWebCryptoCryptoPort, createWebCryptoKdfPort } =
+  await importDist(storageDist, 'web.js');
 const { CURRENT_SUPPORTED_REVISION, migrate, SCHEMA_STEPS, stepsBetween } = await importDist(
   storageDist,
   'schema.js',
@@ -76,7 +75,6 @@ const {
   encodeSessionPayload,
   parseConfigCatalogDocument,
   parseSecretRef,
-  parseWorkspaceDocument,
 } = await importDist(coreDist, 'index.js');
 
 // `fake-indexeddb` is a dev dependency of the storage package, not of the
@@ -115,7 +113,7 @@ const FAKE_SECRET_TEXT = 'sk-test-not-a-real-secret';
 
 /** One provider catalog document, inserted through the real repository. */
 const CATALOG_DOCUMENT = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   providers: [
     {
       id: 'fixture-provider',
@@ -403,14 +401,6 @@ async function populateProviderRecords(store) {
   }
 }
 
-function parseWorkspace(input) {
-  const result = parseWorkspaceDocument(input);
-  if (!result.ok) {
-    throw new Error(`The fixture workspace document is invalid: ${canonical(result.error)}`);
-  }
-  return result.value;
-}
-
 function encodeSession(document) {
   const result = encodeSessionPayload(document);
   if (!result.ok) {
@@ -442,17 +432,27 @@ async function buildV1Store(tempDir) {
       FIXTURE_PASSPHRASE,
     );
     const envelope = persistence.envelope;
+    const encoder = new TextEncoder();
 
-    const store = createSqliteStore({ driver, vault, encodeAad: encodeRecordAad });
-    const workspace = parseWorkspace({
+    // This fixture is the exact as-shipped pre-project (schemaVersion 1)
+    // workspace. It is encrypted directly so a later product schema bump does
+    // not rewrite the historical bytes; the migration test reads these bytes.
+    const baseWorkspace = {
       schemaVersion: 1,
       workspace_id: WORKSPACE_ID,
       name: 'Fixture workspace',
+      icon: null,
       source: { kind: 'manual', location: 'pi-mobile://fixtures/storage' },
+      instructions: { agentsMd: null, notes: null },
       memoryScope: 'workspace',
-    });
-    await store.create(workspace);
-
+      sessionIndex: [],
+      trust: 'untrusted',
+      policy: {
+        allowGlobalMemory: false,
+        tools: null,
+        preprocessing: null,
+      },
+    };
     const payload = encodeSession(
       appendMessage(
         appendMessage(
@@ -474,23 +474,61 @@ async function buildV1Store(tempDir) {
         },
       ),
     );
-    await store.createSession({
-      workspaceId: WORKSPACE_ID,
-      sessionId: SESSION_ID,
-      payload,
-      now: '2026-01-02T03:04:08.000Z',
+    const finalWorkspace = {
+      ...baseWorkspace,
+      sessionIndex: [
+        {
+          id: SESSION_ID,
+          title: 'Summarize the fixture workspace.',
+          updatedAt: '2026-01-02T03:04:08.000Z',
+          archived: false,
+        },
+      ],
+    };
+
+    // Consume the same nonce sequence the original store wrote: workspace v1
+    // record at revision 1, updated workspace at revision 2, session revision 1.
+    await vault.encrypt({
+      plaintext: encoder.encode(JSON.stringify(baseWorkspace)),
+      aad: encodeRecordAad({ kind: 'workspace', id: WORKSPACE_ID, revision: 1 }),
     });
+    const sealedWorkspace = await vault.encrypt({
+      plaintext: encoder.encode(JSON.stringify(finalWorkspace)),
+      aad: encodeRecordAad({ kind: 'workspace', id: WORKSPACE_ID, revision: 2 }),
+    });
+    const sealedSession = await vault.encrypt({
+      plaintext: encoder.encode(payload),
+      aad: encodeRecordAad({
+        kind: 'session',
+        id: `${WORKSPACE_ID}/${SESSION_ID}`,
+        revision: 1,
+      }),
+    });
+    await driver.run(
+      'INSERT INTO workspaces(workspace_id, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?)',
+      [WORKSPACE_ID, sealedWorkspace.nonce, sealedWorkspace.ciphertext, sealedWorkspace.tag, 2],
+    );
+    await driver.run(
+      'INSERT INTO sessions(workspace_id, session_id, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?, ?)',
+      [
+        WORKSPACE_ID,
+        SESSION_ID,
+        sealedSession.nonce,
+        sealedSession.ciphertext,
+        sealedSession.tag,
+        1,
+      ],
+    );
     await driver.run('INSERT INTO vault(vault_id, envelope, version) VALUES(?, ?, ?)', [
       1,
       envelope,
       1,
     ]);
 
-    const storedWorkspace = await store.get(WORKSPACE_ID);
     return {
       databasePath,
       envelope,
-      workspaceJson: `${JSON.stringify(storedWorkspace.document, null, 2)}\n`,
+      workspaceJson: `${JSON.stringify(finalWorkspace, null, 2)}\n`,
       sessionJsonl: payload,
     };
   } finally {
@@ -619,18 +657,6 @@ async function seedIndexedDbFromDump(factory, name, dump) {
   database.close();
 }
 
-/** The vault envelope stored in an IndexedDB dump. */
-function indexedDbVaultEnvelope(dump) {
-  const vaultStore = dump.stores.find((store) => store.name === 'vault');
-  for (const recordText of vaultStore?.records ?? []) {
-    const record = JSON.parse(recordText);
-    if (record.value?.vault_id === 1 && typeof record.value.envelope === 'string') {
-      return record.value.envelope;
-    }
-  }
-  throw new Error('The v2 IndexedDB fixture vault is missing.');
-}
-
 /**
  * Build the as-shipped v3 SQLite store: open the checked-in v2 bytes at
  * revision 2, run the real migrate(store, 3), insert the catalog document and
@@ -658,26 +684,101 @@ async function buildV3Sqlite(directory, tempDir) {
 
 /**
  * Build the as-shipped v3 IndexedDB store from the checked-in v2 dump: open it
- * at revision 2, let the real store open() run the 2 -> 3 upgrade, insert the
- * same records through the real repositories, then dump canonically.
+ * at revision 3 with the real 2 -> 3 upgrade pinned (never drifting when the
+ * current revision grows), copy the encrypted provider rows produced by the
+ * real v3 SQLite build, then dump canonically.
  */
-async function buildV3IndexedDb(directory) {
+async function buildV3IndexedDb(directory, tempDir) {
   const dump = JSON.parse(fs.readFileSync(path.join(directory, 'v2-store.idb.json'), 'utf8'));
   const factory = new IDBFactory();
   await seedIndexedDbFromDump(factory, IDB_NAME, dump);
-  const vault = await unlockFixtureVault(indexedDbVaultEnvelope(dump));
-  const store = createIndexedDbStore({
-    factory,
-    name: IDB_NAME,
-    vault,
-    encodeAad: encodeRecordAad,
+  const migrated = await openDatabase(factory, IDB_NAME, 3, (db, transaction, event) => {
+    applyIndexedDbSteps(db, transaction, event.oldVersion, event.newVersion ?? 3);
   });
+  migrated.close();
+  const v3 = await buildV3Sqlite(directory, tempDir);
+  const catalogRows = readTableRows(v3.databasePath, 'provider_catalog');
+  const secretRows = readTableRows(v3.databasePath, 'provider_secrets');
+  const database = await openDatabase(factory, IDB_NAME, undefined, () => {});
   try {
-    await store.open();
-    await populateProviderRecords(store);
+    await new Promise((resolve, reject) => {
+      const transaction = database.transaction(
+        ['provider_catalog', 'provider_secrets'],
+        'readwrite',
+      );
+      for (const row of catalogRows) {
+        transaction.objectStore('provider_catalog').put(row);
+      }
+      for (const row of secretRows) {
+        transaction.objectStore('provider_secrets').put(row);
+      }
+      transaction.oncomplete = () => {
+        resolve();
+      };
+      transaction.onerror = () => {
+        reject(transaction.error);
+      };
+      transaction.onabort = () => {
+        reject(transaction.error);
+      };
+    });
   } finally {
-    store.close();
+    database.close();
   }
+  return { factory, dump: await dumpIndexedDb(factory, IDB_NAME) };
+}
+
+/** Build the revision 4 SQLite store from the checked-in populated v3 bytes. */
+async function buildV4Sqlite(directory, tempDir) {
+  const databasePath = path.join(tempDir, 'v4-store.sqlite');
+  decodeBase64File(directory, 'v3-store.sqlite.b64', databasePath);
+  const driver = createNodeSqliteDriver(databasePath);
+  await driver.open();
+  try {
+    await migrate(sqliteSchemaStore(driver), 4);
+  } finally {
+    await driver.close();
+  }
+  return { databasePath, dump: dumpSqlite(databasePath) };
+}
+
+/** Build the revision 4 IndexedDB store from the checked-in v3 dump. */
+async function buildV4IndexedDb(directory) {
+  const dump = JSON.parse(fs.readFileSync(path.join(directory, 'v3-store.idb.json'), 'utf8'));
+  const factory = new IDBFactory();
+  await seedIndexedDbFromDump(factory, IDB_NAME, dump);
+  // Pin the target to 4 so the v4 artifact never drifts when the current
+  // revision grows; it adds the empty attachment tables/stores.
+  const migrated = await openDatabase(factory, IDB_NAME, 4, (db, transaction, event) => {
+    applyIndexedDbSteps(db, transaction, event.oldVersion, event.newVersion ?? 4);
+  });
+  migrated.close();
+  return { factory, dump: await dumpIndexedDb(factory, IDB_NAME) };
+}
+
+/** Build the revision 5 SQLite store from the checked-in v4 bytes. */
+async function buildV5Sqlite(directory, tempDir) {
+  const databasePath = path.join(tempDir, 'v5-store.sqlite');
+  decodeBase64File(directory, 'v4-store.sqlite.b64', databasePath);
+  const driver = createNodeSqliteDriver(databasePath);
+  await driver.open();
+  try {
+    await migrate(sqliteSchemaStore(driver), 5);
+  } finally {
+    await driver.close();
+  }
+  return { databasePath, dump: dumpSqlite(databasePath) };
+}
+
+/** Build the revision 5 IndexedDB store from the checked-in v4 dump. */
+async function buildV5IndexedDb(directory) {
+  const dump = JSON.parse(fs.readFileSync(path.join(directory, 'v4-store.idb.json'), 'utf8'));
+  const factory = new IDBFactory();
+  await seedIndexedDbFromDump(factory, IDB_NAME, dump);
+  const migrated = await openDatabase(factory, IDB_NAME, 5, (db, transaction, event) => {
+    applyIndexedDbSteps(db, transaction, event.oldVersion, event.newVersion ?? 5);
+  });
+  migrated.close();
   return { factory, dump: await dumpIndexedDb(factory, IDB_NAME) };
 }
 
@@ -706,6 +807,10 @@ function fixtureEntries(directory, logical) {
     entry('v2-store.idb.json', 'indexeddb-json', { logicalSha256: logical.idb }),
     entry('v3-store.sqlite.b64', 'sqlite-base64', { logicalSha256: logical.v3 }),
     entry('v3-store.idb.json', 'indexeddb-json', { logicalSha256: logical.v3Idb }),
+    entry('v4-store.sqlite.b64', 'sqlite-base64', { logicalSha256: logical.v4 }),
+    entry('v4-store.idb.json', 'indexeddb-json', { logicalSha256: logical.v4Idb }),
+    entry('v5-store.sqlite.b64', 'sqlite-base64', { logicalSha256: logical.v5 }),
+    entry('v5-store.idb.json', 'indexeddb-json', { logicalSha256: logical.v5Idb }),
   ];
 }
 
@@ -782,10 +887,34 @@ async function generate() {
       `${fs.readFileSync(v3.databasePath).toString('base64')}\n`,
       'utf8',
     );
-    const v3Idb = await buildV3IndexedDb(directory);
+    const v3Idb = await buildV3IndexedDb(directory, tempDir);
     fs.writeFileSync(
       path.join(directory, 'v3-store.idb.json'),
       await formatJson(v3Idb.dump),
+      'utf8',
+    );
+    const v4 = await buildV4Sqlite(directory, tempDir);
+    fs.writeFileSync(
+      path.join(directory, 'v4-store.sqlite.b64'),
+      `${fs.readFileSync(v4.databasePath).toString('base64')}\n`,
+      'utf8',
+    );
+    const v4Idb = await buildV4IndexedDb(directory);
+    fs.writeFileSync(
+      path.join(directory, 'v4-store.idb.json'),
+      await formatJson(v4Idb.dump),
+      'utf8',
+    );
+    const v5 = await buildV5Sqlite(directory, tempDir);
+    fs.writeFileSync(
+      path.join(directory, 'v5-store.sqlite.b64'),
+      `${fs.readFileSync(v5.databasePath).toString('base64')}\n`,
+      'utf8',
+    );
+    const v5Idb = await buildV5IndexedDb(directory);
+    fs.writeFileSync(
+      path.join(directory, 'v5-store.idb.json'),
+      await formatJson(v5Idb.dump),
       'utf8',
     );
     await writeManifest(directory, {
@@ -794,6 +923,10 @@ async function generate() {
       idb: sha256(indexedDbDump),
       v3: sha256(v3.dump),
       v3Idb: sha256(v3Idb.dump),
+      v4: sha256(v4.dump),
+      v4Idb: sha256(v4Idb.dump),
+      v5: sha256(v5.dump),
+      v5Idb: sha256(v5Idb.dump),
     });
     console.log(`ok    generated storage fixtures in ${path.relative(repoRoot, directory)}`);
   } finally {
@@ -890,7 +1023,7 @@ async function check(directory) {
       if (byPath.get('v3-store.sqlite.b64')?.logicalSha256 !== sha256(v3.dump)) {
         checkFailure('v3-store.sqlite.b64: populated logical dump changed');
       }
-      const v3Idb = await buildV3IndexedDb(directory);
+      const v3Idb = await buildV3IndexedDb(directory, tempDir);
       if (byPath.get('v3-store.idb.json')?.logicalSha256 !== sha256(v3Idb.dump)) {
         checkFailure('v3-store.idb.json: populated logical dump changed');
       }
@@ -908,6 +1041,58 @@ async function check(directory) {
     );
     if (byPath.get('v3-store.idb.json')?.logicalSha256 !== sha256(canonical(v3IdbFile))) {
       checkFailure('v3-store.idb.json: checked-in artifact logical dump changed');
+    }
+
+    // v4: rebuild from the checked-in v3 artifacts with the real 3 -> 4
+    // migration (attachment tables/stores) and verify both artifacts too.
+    try {
+      const v4 = await buildV4Sqlite(directory, tempDir);
+      if (byPath.get('v4-store.sqlite.b64')?.logicalSha256 !== sha256(v4.dump)) {
+        checkFailure('v4-store.sqlite.b64: migrated logical dump changed');
+      }
+      const v4Idb = await buildV4IndexedDb(directory);
+      if (byPath.get('v4-store.idb.json')?.logicalSha256 !== sha256(v4Idb.dump)) {
+        checkFailure('v4-store.idb.json: migrated logical dump changed');
+      }
+    } catch (error) {
+      checkFailure(`v4: the checked-in v3 artifact was refused (${error.name}: ${error.message})`);
+    }
+    const v4Path = path.join(tempDir, 'v4-check.sqlite');
+    decodeBase64File(directory, 'v4-store.sqlite.b64', v4Path);
+    if (byPath.get('v4-store.sqlite.b64')?.logicalSha256 !== sha256(dumpSqlite(v4Path))) {
+      checkFailure('v4-store.sqlite.b64: checked-in artifact logical dump changed');
+    }
+    const v4IdbFile = JSON.parse(
+      fs.readFileSync(path.join(directory, 'v4-store.idb.json'), 'utf8'),
+    );
+    if (byPath.get('v4-store.idb.json')?.logicalSha256 !== sha256(canonical(v4IdbFile))) {
+      checkFailure('v4-store.idb.json: checked-in artifact logical dump changed');
+    }
+
+    // v5: rebuild from the checked-in v4 artifacts with the real 4 -> 5
+    // migration (search-audit table/store) and verify both artifacts too.
+    try {
+      const v5 = await buildV5Sqlite(directory, tempDir);
+      if (byPath.get('v5-store.sqlite.b64')?.logicalSha256 !== sha256(v5.dump)) {
+        checkFailure('v5-store.sqlite.b64: migrated logical dump changed');
+      }
+      const v5Idb = await buildV5IndexedDb(directory);
+      if (byPath.get('v5-store.idb.json')?.logicalSha256 !== sha256(v5Idb.dump)) {
+        checkFailure('v5-store.idb.json: migrated logical dump changed');
+      }
+    } catch (error) {
+      checkFailure(`v5: the checked-in v4 artifact was refused (${error.name}: ${error.message})`);
+    }
+    const v5Path = path.join(tempDir, 'v5-check.sqlite');
+    decodeBase64File(directory, 'v5-store.sqlite.b64', v5Path);
+    if (byPath.get('v5-store.sqlite.b64')?.logicalSha256 !== sha256(dumpSqlite(v5Path))) {
+      checkFailure('v5-store.sqlite.b64: checked-in artifact logical dump changed');
+    }
+    const v5IdbFile = JSON.parse(
+      fs.readFileSync(path.join(directory, 'v5-store.idb.json'), 'utf8'),
+    );
+    if (byPath.get('v5-store.idb.json')?.logicalSha256 !== sha256(canonical(v5IdbFile))) {
+      checkFailure('v5-store.idb.json: checked-in artifact logical dump changed');
     }
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });

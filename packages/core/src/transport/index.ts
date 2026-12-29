@@ -9,6 +9,8 @@ export * from './credentials.js';
 export * from './errors.js';
 export * from './events.js';
 export * from './port.js';
+export * from './base64.js';
+export * from './parts.js';
 export * from './sse.js';
 export * from './utf8.js';
 export * from './protocols/anthropic-messages.js';

@@ -9,8 +9,9 @@
  *   cap, a bounded SSE event count, cancellation through the caller's signal,
  *   and no retry.
  * - **Probe**: one metadata GET (`{base}/models` for the OpenAI protocols,
- *   `/v1/models` for Anthropic with the configured version header), a 5 s
- *   deadline, a 32 KiB cap and at most 200 models. It never sends inference.
+ *   `/v1/models` for Anthropic with the configured version and documented
+ *   direct-browser headers), a 5 s deadline, a 32 KiB cap and at most 200
+ *   models. It never sends inference.
  *
  * Test and Probe run through the same shared endpoint/policy gate
  * (`authorizeTransportRequest`), peer verifier (`authorizePeerConnection`) and
@@ -42,21 +43,30 @@ import {
   type ProviderCheckRequest,
   type ProviderCheckTransport,
   type ProviderDocument,
+  type ProviderListedModel,
   type ProviderMetadataModel,
   type ProviderMetadataOutcome,
   type ProviderMetadataRequest,
   type ProviderMetadataTransport,
+  type ProviderModelListRequest,
+  type ProviderModelListTransportOutcome,
+  type ProviderModelListingTransport,
   type ProviderProtocol,
   type SseEvent,
   type StreamEvent,
   type TransportError,
+  PROVIDER_LIST_MAX_MODELS,
   PROVIDER_PROBE_MAX_MODELS,
 } from '@pi-mobile/core';
 
 import { authorizePeerConnection, type PeerVerifier } from './peer.js';
 import { authorizeTransportRequest, authorizeTransportResponse } from './policy.js';
 
-export type { ProviderCheckTransport, ProviderMetadataTransport } from '@pi-mobile/core';
+export type {
+  ProviderCheckTransport,
+  ProviderMetadataTransport,
+  ProviderModelListingTransport,
+} from '@pi-mobile/core';
 
 /** Total deadline for one explicit Test request. */
 export const PROVIDER_TEST_DEADLINE_MS = 15_000 as const;
@@ -67,8 +77,12 @@ export const PROVIDER_TEST_MAX_SSE_EVENTS = 64;
 
 /** Total deadline for one Probe metadata request. */
 export const PROVIDER_PROBE_DEADLINE_MS = 5_000;
-/** Response cap for one Probe metadata request. */
+/** Response cap for one Probe metadata request or one listing page. */
 export const PROVIDER_PROBE_MAX_RESPONSE_BYTES = 32 * 1024;
+/** Bounded page count for one explicit List models action (Anthropic paging). */
+export const PROVIDER_LIST_MAX_PAGES = 4;
+/** Page size requested from protocols that support pagination. */
+export const PROVIDER_LIST_PAGE_SIZE = 50;
 
 /**
  * Minimal abort signal shape. Storage's build tsconfig has no DOM library, so
@@ -239,23 +253,35 @@ function providerConfigString(provider: ProviderDocument, name: string): string 
 function metadataRequest(
   input: ProviderMetadataRequest,
   origin: string,
+  options: { readonly page?: boolean; readonly cursor?: string | null } = {},
 ): { readonly url: string; readonly headers: Record<string, string> } | null {
-  let path: string;
+  const normalized = normalizeProviderEndpoint(input.provider.baseUrl);
+  if (!normalized.ok || !normalized.value.startsWith(origin)) {
+    return null;
+  }
+  const segments = normalized.value
+    .slice(origin.length)
+    .split('/')
+    .filter((segment) => segment.length > 0);
   if (input.provider.api === 'anthropic-messages') {
-    path = 'v1/models';
-  } else {
-    const normalized = normalizeProviderEndpoint(input.provider.baseUrl);
-    if (!normalized.ok || !normalized.value.startsWith(origin)) {
-      return null;
-    }
-    const segments = normalized.value
-      .slice(origin.length)
-      .split('/')
-      .filter((segment) => segment.length > 0);
     if (segments[segments.length - 1] !== 'models') {
-      segments.push('models');
+      const last = segments[segments.length - 1];
+      if (last === 'v1' || segments.includes('v1')) {
+        segments.push('models');
+      } else {
+        segments.push('v1', 'models');
+      }
     }
-    path = segments.join('/');
+  } else if (segments[segments.length - 1] !== 'models') {
+    segments.push('models');
+  }
+  let path = segments.join('/');
+  if (input.provider.api === 'anthropic-messages' && options.page === true) {
+    const query = [`limit=${String(PROVIDER_LIST_PAGE_SIZE)}`];
+    if (options.cursor !== undefined && options.cursor !== null) {
+      query.push(`after_id=${encodeURIComponent(options.cursor)}`);
+    }
+    path = `${path}?${query.join('&')}`;
   }
 
   const headers: Record<string, string> = { accept: 'application/json' };
@@ -266,9 +292,14 @@ function metadataRequest(
     }
   }
   if (input.provider.api === 'anthropic-messages') {
-    const version = providerConfigString(input.provider, 'anthropic-version');
-    if (version !== undefined) {
-      headers['anthropic-version'] = version;
+    for (const name of [
+      'anthropic-version',
+      'anthropic-dangerous-direct-browser-access',
+    ] as const) {
+      const value = providerConfigString(input.provider, name);
+      if (value !== undefined) {
+        headers[name] = value;
+      }
     }
   }
   return { url: `${origin}/${path}`, headers };
@@ -621,7 +652,20 @@ function firstPositive(
   return undefined;
 }
 
-function reportedModel(value: unknown): ProviderMetadataModel | null {
+function listingCursor(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 200) {
+    return null;
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x20 || code >= 0x7f) {
+      return null;
+    }
+  }
+  return value;
+}
+
+function reportedModel(value: unknown): ProviderListedModel | null {
   if (!isRecord(value)) {
     return null;
   }
@@ -636,13 +680,60 @@ function reportedModel(value: unknown): ProviderMetadataModel | null {
     'max_input_tokens',
   ]);
   const maxOutputTokens = firstPositive(value, ['max_output_tokens', 'max_tokens']);
+  const displayNameValue = value['display_name'] ?? value['name'];
+  const displayName =
+    typeof displayNameValue === 'string' && displayNameValue.length > 0
+      ? displayNameValue
+      : undefined;
+  const rawInput = value['input'] ?? value['input_modalities'];
+  const input = Array.isArray(rawInput)
+    ? rawInput.filter(
+        (
+          entry,
+        ): entry is ProviderListedModel['input'] extends readonly (infer T)[] | undefined
+          ? T
+          : never =>
+          entry === 'text' ||
+          entry === 'image' ||
+          entry === 'audio' ||
+          entry === 'video' ||
+          entry === 'file',
+      )
+    : undefined;
 
-  const model: { id: string; contextWindow?: number; maxOutputTokens?: number } = { id };
+  const model: {
+    id: string;
+    displayName?: string;
+    contextWindow?: number;
+    maxOutputTokens?: number;
+    input?: readonly string[];
+  } = { id };
+  if (displayName !== undefined) {
+    model.displayName = displayName;
+  }
   if (contextWindow !== undefined) {
     model.contextWindow = contextWindow;
   }
   if (maxOutputTokens !== undefined) {
     model.maxOutputTokens = maxOutputTokens;
+  }
+  if (input !== undefined && input.length > 0) {
+    model.input = input;
+  }
+  return model as ProviderListedModel;
+}
+
+function metadataModel(value: unknown): ProviderMetadataModel | null {
+  const listed = reportedModel(value);
+  if (listed === null) {
+    return null;
+  }
+  const model: { id: string; contextWindow?: number; maxOutputTokens?: number } = { id: listed.id };
+  if (listed.contextWindow !== undefined) {
+    model.contextWindow = listed.contextWindow;
+  }
+  if (listed.maxOutputTokens !== undefined) {
+    model.maxOutputTokens = listed.maxOutputTokens;
   }
   return model;
 }
@@ -747,7 +838,7 @@ async function runMetadata(
 
     const models: ProviderMetadataModel[] = [];
     for (const entry of parsed['data']) {
-      const model = reportedModel(entry);
+      const model = metadataModel(entry);
       if (model !== null) {
         models.push(model);
       }
@@ -776,11 +867,214 @@ export function createProviderCheckTransport(
   };
 }
 
+/**
+ * One explicit bounded List models sequence.
+ *
+ * Every page rides the same endpoint classification, request policy, peer
+ * verification, redirect refusal, 5 s total deadline and 32 KiB response cap
+ * as Probe. Paging is used only where the protocol permits it (Anthropic
+ * `has_more`/`after_id`), stops at the 200-model bound and never retries.
+ */
+async function runListing(
+  runtime: ProviderCheckRuntime,
+  input: ProviderModelListRequest,
+): Promise<ProviderModelListTransportOutcome> {
+  if (input.signal.aborted) {
+    return { ok: false, error: createTransportError('Aborted') };
+  }
+  const classification = classifyEndpoint(input.provider.baseUrl, {
+    allowLanHttp: input.provider.allowLanHttp === true,
+  });
+  if (classification.decision !== 'allow' || classification.origin === null) {
+    return { ok: false, error: createTransportError('EndpointDenied') };
+  }
+  const metadataInput: ProviderMetadataRequest = {
+    provider: input.provider,
+    credentials: input.credentials,
+    signal: input.signal,
+  };
+  const first = metadataRequest(metadataInput, classification.origin, { page: true });
+  if (first === null) {
+    return { ok: false, error: createTransportError('EndpointDenied') };
+  }
+  const deadline = startDeadline(runtime, input.signal, PROVIDER_PROBE_DEADLINE_MS);
+  const fetchImpl = runtime.fetch;
+
+  const models: ProviderListedModel[] = [];
+  let invalidEntries = 0;
+  let pages = 0;
+  let bytes = 0;
+  let truncated = false;
+  let cursor: string | null = null;
+  const seenCursors = new Set<string>();
+  let origin = classification.origin;
+
+  try {
+    for (let page = 0; page < PROVIDER_LIST_MAX_PAGES; page += 1) {
+      const built = metadataRequest(metadataInput, classification.origin, {
+        page: true,
+        cursor,
+      });
+      if (built === null) {
+        return { ok: false, error: createTransportError('EndpointDenied') };
+      }
+      const policy = authorizeTransportRequest({
+        classification,
+        requestUrl: built.url,
+        provider: input.provider,
+      });
+      if (!policy.ok) {
+        return { ok: false, error: policy.error };
+      }
+      origin = policy.origin;
+      const peer = await raceInterruption(
+        authorizePeerConnection({
+          classification,
+          requestUrl: built.url,
+          verifier: runtime.verifier,
+        }),
+        deadline,
+      );
+      if (!peer.ok) {
+        return { ok: false, error: peer.error };
+      }
+      if (deadline.signal.aborted) {
+        return { ok: false, error: abortError(deadline.signal, deadline.timedOut()) };
+      }
+      const response = await raceInterruption(
+        fetchImpl(built.url, {
+          method: 'GET',
+          headers: built.headers,
+          signal: deadline.signal,
+          redirect: 'manual',
+        }),
+        deadline,
+      );
+      const refused = dispatchStatusError(response.status);
+      if (refused !== null) {
+        await cancelBody(response.body);
+        return { ok: false, error: refused };
+      }
+      if (response.status !== 200 || response.body === null) {
+        await cancelBody(response.body);
+        return {
+          ok: true,
+          status: response.status,
+          origin,
+          models: [],
+          truncated: false,
+          pages,
+          bytes,
+          invalidEntries,
+        };
+      }
+      const read = await raceInterruption(
+        readCapped(
+          response.body.getReader(),
+          PROVIDER_PROBE_MAX_RESPONSE_BYTES,
+          deadline.signal,
+          deadline.timedOut,
+        ),
+        deadline,
+      );
+      if (!read.ok) {
+        return { ok: false, error: read.error };
+      }
+      pages += 1;
+      bytes += read.bytes.byteLength;
+
+      const decoder = new Utf8Decoder();
+      const firstBytes = decoder.push(read.bytes);
+      if (!firstBytes.ok) {
+        return { ok: false, error: createTransportError('MalformedStream') };
+      }
+      const lastBytes = decoder.finish();
+      if (!lastBytes.ok) {
+        return { ok: false, error: createTransportError('MalformedStream') };
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(firstBytes.text + lastBytes.text);
+      } catch {
+        return { ok: false, error: createTransportError('MalformedStream') };
+      }
+      if (!isRecord(parsed) || !Array.isArray(parsed['data'])) {
+        return { ok: false, error: createTransportError('MalformedStream') };
+      }
+
+      const data = parsed['data'];
+      let hasExtra = false;
+      for (const entry of data) {
+        const model = reportedModel(entry);
+        if (model === null) {
+          invalidEntries += 1;
+          continue;
+        }
+        if (models.length >= PROVIDER_LIST_MAX_MODELS) {
+          hasExtra = true;
+          break;
+        }
+        models.push(model);
+      }
+      if (hasExtra) {
+        truncated = true;
+        break;
+      }
+      const hasMore = input.provider.api === 'anthropic-messages' && parsed['has_more'] === true;
+      if (models.length >= PROVIDER_LIST_MAX_MODELS) {
+        truncated = hasMore;
+        break;
+      }
+      if (!hasMore) {
+        break;
+      }
+      const nextCursor = listingCursor(parsed['last_id']);
+      if (nextCursor === null || seenCursors.has(nextCursor)) {
+        truncated = true;
+        break;
+      }
+      if (page + 1 >= PROVIDER_LIST_MAX_PAGES) {
+        truncated = true;
+        break;
+      }
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      origin,
+      models,
+      truncated,
+      pages,
+      bytes,
+      invalidEntries,
+    };
+  } catch (error) {
+    if (error instanceof InterruptionError) {
+      return { ok: false, error: error.transportError };
+    }
+    return { ok: false, error: abortError(deadline.signal, deadline.timedOut()) };
+  } finally {
+    deadline.dispose();
+  }
+}
+
 /** The bounded Probe metadata transport. */
 export function createProviderMetadataTransport(
   runtime: ProviderCheckRuntime,
 ): ProviderMetadataTransport {
   return {
     fetchModels: (input) => runMetadata(runtime, input),
+  };
+}
+
+/** The explicit bounded List models transport. */
+export function createProviderListingTransport(
+  runtime: ProviderCheckRuntime,
+): ProviderModelListingTransport {
+  return {
+    listModels: (input) => runListing(runtime, input),
   };
 }

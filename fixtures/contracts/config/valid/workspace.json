@@ -1,5 +1,8 @@
 {
-  "schemaVersion": 1,
-  "model": { "provider": "local-openai", "model": "tiny-text" },
+  "schemaVersion": 2,
+  "model": {
+    "provider": "local-openai",
+    "model": "tiny-text"
+  },
   "fallbackModels": []
 }

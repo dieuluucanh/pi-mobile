@@ -19,8 +19,10 @@ export type ContractErrorCode =
   | 'ProviderCredentialInvalid'
   | 'DuplicateProviderId'
   | 'DuplicateModelId'
+  | 'DuplicateProjectId'
   | 'UnknownProviderId'
   | 'UnknownModelId'
+  | 'UnknownProjectId'
   | 'IncompatiblePrimaryModel'
   | 'ScopeCeilingExceeded';
 

@@ -20,6 +20,15 @@ export {
 } from './store/indexeddb-store.js';
 export { AAD_DOMAIN, encodeAad } from './adapters/crypto/aad.js';
 export { createWebCryptoCryptoPort, createWebCryptoKdfPort } from './adapters/crypto/webcrypto.js';
+export {
+  createWebHistoryKeyStore,
+  WEB_HISTORY_KEY_DATABASE_NAME,
+  WEB_HISTORY_KEY_HANDLE,
+  WEB_HISTORY_KEY_STORE_NAME,
+  type WebHistoryKeyStore,
+  type WebHistoryKeyStoreOptions,
+  type WebHistoryProfile,
+} from './adapters/web-history-key.js';
 export type { RandomSource } from './adapters/crypto/shared.js';
 export {
   createWebConnectionDriver,
@@ -38,6 +47,7 @@ export type { PeerVerifier } from './transport/peer.js';
 export { createProtocolBinding, runTransportPipeline } from './transport/pipeline.js';
 export {
   createProviderCheckTransport,
+  createProviderListingTransport,
   createProviderMetadataTransport,
   type ProviderCheckAbortController,
   type ProviderCheckAbortSignal,
@@ -47,6 +57,7 @@ export {
   type ProviderCheckTimerHandle,
   type ProviderCheckTransport,
   type ProviderMetadataTransport,
+  type ProviderModelListingTransport,
 } from './transport/provider-check.js';
 export type {
   ConnectionDriver,

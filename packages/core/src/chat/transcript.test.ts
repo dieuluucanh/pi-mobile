@@ -256,7 +256,11 @@ describe('resolveChatTarget', () => {
 
   it('honours the workspace provider/model/thinking selection', () => {
     const second = provider({ id: 'provider-b', baseUrl: 'https://api.anthropic.com' });
-    const secondModel = model({ id: 'model-b', provider: 'provider-b' });
+    const secondModel = model({
+      id: 'model-b',
+      provider: 'provider-b',
+      thinking: { high: '4096' },
+    });
     const result = resolveChatTarget({
       workspace: workspace({
         provider: 'provider-b',

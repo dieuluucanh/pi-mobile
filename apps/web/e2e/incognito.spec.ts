@@ -25,7 +25,6 @@ import type { Page } from '@playwright/test';
 const WORKSPACE = 'Incognito workspace';
 
 test('incognito streams a turn but persists no session and no memory', async ({ page }) => {
-  await page.goto('/');
   await createE2eVault(page);
 
   await openE2eProviders(page);
@@ -72,7 +71,6 @@ test('incognito streams a turn but persists no session and no memory', async ({ 
  * visit, and a CONFIRMED discard clears it everywhere it was held.
  */
 async function openIncognitoChat(page: Page): Promise<void> {
-  await page.goto('/');
   await createE2eVault(page);
   await openE2eProviders(page);
   await createE2eProvider(page, {

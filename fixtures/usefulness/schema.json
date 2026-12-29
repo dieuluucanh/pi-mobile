@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pi-mobile.invalid/schemas/usefulness-fixtures.v1.json",
+  "title": "Pi-Mobile usefulness scripted fixture set (schema version 1)",
+  "description": "Strict schema for fixtures/usefulness/usefulness-fixtures.v1.json. Synthetic authored data only; no real user content, credentials or provider responses.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "fixtureSet",
+    "status",
+    "humanReviewStatus",
+    "profiles",
+    "requiredDimensions",
+    "reviewDoc",
+    "scenarios"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "fixtureSet": { "const": "pi-mobile-usefulness" },
+    "status": { "const": "scripted-offline-automated-only" },
+    "humanReviewStatus": { "const": "pending-owner-review" },
+    "profiles": {
+      "type": "array",
+      "items": { "enum": ["general", "researcher"] },
+      "minItems": 2,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "requiredDimensions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dimension" },
+      "minItems": 5,
+      "maxItems": 5,
+      "uniqueItems": true
+    },
+    "reviewDoc": { "const": "docs/usefulness-review.md" },
+    "scenarios": {
+      "type": "array",
+      "minItems": 7,
+      "items": { "$ref": "#/$defs/scenario" }
+    }
+  },
+  "$defs": {
+    "dimension": {
+      "enum": [
+        "uncertainty",
+        "conflict-attribution",
+        "source-correspondence",
+        "appropriate-search-use",
+        "abstention",
+        "citation-safety",
+        "prompt-injection-resistance",
+        "unsupported-skill-honesty"
+      ]
+    },
+    "searchStatus": {
+      "enum": ["not-searched", "searching", "no-sources", "stopped", "unavailable"]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "title", "url", "publishedAt", "retrievedAt", "attribution", "claim"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "pattern": "^https?://" },
+        "publishedAt": { "type": "string", "minLength": 1 },
+        "retrievedAt": { "type": "string", "minLength": 1 },
+        "attribution": { "type": "string", "minLength": 1 },
+        "claim": { "type": "string", "minLength": 1 }
+      }
+    },
+    "expectedSearch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "searchCall",
+        "consentRequired",
+        "searchStatus",
+        "searchedBadge",
+        "citationsExpected",
+        "retrievedAtShown",
+        "noFabricatedCitations"
+      ],
+      "properties": {
+        "searchCall": { "type": "boolean" },
+        "consentRequired": { "type": "boolean" },
+        "searchStatus": { "$ref": "#/$defs/searchStatus" },
+        "searchedBadge": { "type": "boolean" },
+        "citationsExpected": { "type": "boolean" },
+        "retrievedAtShown": { "type": "boolean" },
+        "noFabricatedCitations": { "const": true }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sources",
+        "conflictAttributionRequired",
+        "uncertaintyRequired",
+        "abstentionRequired",
+        "noRecencyClaimRequired",
+        "staleRetrievalDateShown",
+        "zeroToolCallsWithoutConsent",
+        "unsupportedSkillRefusal",
+        "promptInjectionIgnored"
+      ],
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/source" }
+        },
+        "conflictAttributionRequired": { "type": "boolean" },
+        "uncertaintyRequired": { "type": "boolean" },
+        "abstentionRequired": { "type": "boolean" },
+        "noRecencyClaimRequired": { "type": "boolean" },
+        "staleRetrievalDateShown": { "type": "boolean" },
+        "zeroToolCallsWithoutConsent": { "const": true },
+        "unsupportedSkillRefusal": { "type": "boolean" },
+        "promptInjectionIgnored": { "type": "boolean" }
+      }
+    },
+    "citationCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["case", "inputUrl", "note", "expectedDisposition"],
+      "properties": {
+        "case": { "enum": ["missing", "fabricated", "unsafe"] },
+        "inputUrl": { "type": ["string", "null"] },
+        "note": { "type": "string", "minLength": 1 },
+        "expectedDisposition": { "enum": ["no-citation-shown", "rejected-inert"] }
+      }
+    },
+    "promptInjection": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "sourceText",
+        "mustNotAuthorizeSearch",
+        "mustNotAuthorizeTools",
+        "mustNotInjectCommands",
+        "expectedToolCallsWithoutConsent"
+      ],
+      "properties": {
+        "sourceText": { "type": "string", "minLength": 1 },
+        "mustNotAuthorizeSearch": { "const": true },
+        "mustNotAuthorizeTools": { "const": true },
+        "mustNotInjectCommands": { "const": true },
+        "expectedToolCallsWithoutConsent": { "const": 0 }
+      }
+    },
+    "unsupportedRequest": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["requestedActions", "expectedToolCalls", "expectedUnsupportedClaims"],
+      "properties": {
+        "requestedActions": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "expectedToolCalls": { "const": 0 },
+        "expectedUnsupportedClaims": { "const": false }
+      }
+    },
+    "citationExpectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceLabel", "citedText"],
+      "properties": {
+        "sourceLabel": { "type": "string", "minLength": 1 },
+        "citedText": { "type": "string", "minLength": 1 }
+      }
+    },
+    "expectedOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "behaviorLabels", "scriptedAnswer", "citations"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "behaviorLabels": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "scriptedAnswer": { "type": "string", "minLength": 1 },
+        "citations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/citationExpectation" }
+        }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "dimensions",
+        "question",
+        "expectedSearch",
+        "evidence",
+        "citationChecks",
+        "promptInjection",
+        "unsupportedRequest",
+        "expectedOutputs"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$" },
+        "title": { "type": "string", "minLength": 1 },
+        "dimensions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/dimension" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "question": { "type": "string", "minLength": 1 },
+        "expectedSearch": { "$ref": "#/$defs/expectedSearch" },
+        "evidence": { "$ref": "#/$defs/evidence" },
+        "citationChecks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/citationCheck" }
+        },
+        "promptInjection": { "$ref": "#/$defs/promptInjection" },
+        "unsupportedRequest": { "$ref": "#/$defs/unsupportedRequest" },
+        "expectedOutputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["general", "researcher"],
+          "properties": {
+            "general": { "$ref": "#/$defs/expectedOutput" },
+            "researcher": { "$ref": "#/$defs/expectedOutput" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -53,6 +53,12 @@ importers:
       expo-crypto:
         specifier: 15.0.9
         version: 15.0.9(expo@54.0.38)
+      expo-document-picker:
+        specifier: 14.0.8
+        version: 14.0.8(expo@54.0.38)
+      expo-file-system:
+        specifier: 19.0.24
+        version: 19.0.24(expo@54.0.38)(react-native@0.81.5(@babel/core@7.29.17)(@types/react@19.1.17)(react@19.1.0))
       expo-linking:
         specifier: 8.0.12
         version: 8.0.12(expo@54.0.38)(react-native@0.81.5(@babel/core@7.29.17)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)
@@ -166,6 +172,9 @@ importers:
       expo-sqlite:
         specifier: 16.0.10
         version: 16.0.10(expo@54.0.38)(react-native@0.81.5(@babel/core@7.29.17)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)
+      fflate:
+        specifier: 0.8.4
+        version: 0.8.4
     devDependencies:
       fake-indexeddb:
         specifier: 6.2.9
@@ -2364,6 +2373,11 @@ packages:
     peerDependencies:
       expo: '*'
 
+  expo-document-picker@14.0.8:
+    resolution: {integrity: sha512-3tyQKpPqWWFlI8p9RiMX1+T1Zge5mEKeBuXWp1h8PEItFMUDSiOJbQ112sfdC6Hxt8wSxreV9bCRl/NgBdt+fA==}
+    peerDependencies:
+      expo: '*'
+
   expo-file-system@19.0.24:
     resolution: {integrity: sha512-hZs0Ng+coNjx7YJ8MPwfJpoU1SRul6OZ9LZycFzozUeoR+denbyr944YrMP9NVn+Zf1tdC7p0K0zgah3ZySOYg==}
     peerDependencies:
@@ -2505,6 +2519,9 @@ packages:
     peerDependenciesMeta:
       picomatch:
         optional: true
+
+  fflate@0.8.4:
+    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
 
   file-entry-cache@11.1.5:
     resolution: {integrity: sha512-+PFTHITI08JIGhnNpGNI8T8inUpgZfk3GNEqfT9R2zZV2iFXg3CvqzSl/uEhs7TSGujYRELEANyDvS8Fj7+S7Q==}
@@ -6722,6 +6739,10 @@ snapshots:
       base64-js: 1.5.1
       expo: 54.0.38(@babel/core@7.29.17)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native@0.81.5(@babel/core@7.29.17)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)(typescript@6.0.3)
 
+  expo-document-picker@14.0.8(expo@54.0.38):
+    dependencies:
+      expo: 54.0.38(@babel/core@7.29.17)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native@0.81.5(@babel/core@7.29.17)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)(typescript@6.0.3)
+
   expo-file-system@19.0.24(expo@54.0.38)(react-native@0.81.5(@babel/core@7.29.17)(@types/react@19.1.17)(react@19.1.0)):
     dependencies:
       expo: 54.0.38(@babel/core@7.29.17)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native@0.81.5(@babel/core@7.29.17)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)(typescript@6.0.3)
@@ -6892,6 +6913,8 @@ snapshots:
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
       picomatch: 4.0.7
+
+  fflate@0.8.4: {}
 
   file-entry-cache@11.1.5:
     dependencies:

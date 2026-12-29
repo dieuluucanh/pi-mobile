@@ -5,9 +5,9 @@ import { ARRAY_ELEMENT_SCHEMA_KEY } from '../security/own-data.js';
 import { isSecretRef, type SecretRef } from '../security/secret-ref.js';
 
 /**
- * The single F0 contract schema authority.
+ * The single contract schema authority.
  *
- * Product `schemaVersion` is `1`, independent of any Pi release, database
+ * Product `schemaVersion` is `2`, independent of any Pi release, database
  * schema or package version. Versioned documents are the workspace, the
  * config layer and the config catalog; provider/model/profile/memory records
  * are entities embedded in those documents and therefore carry no independent
@@ -20,7 +20,17 @@ import { isSecretRef, type SecretRef } from '../security/secret-ref.js';
  * partial parse.
  */
 
-export const PRODUCT_SCHEMA_VERSION = 1 as const;
+export const PRODUCT_SCHEMA_VERSION = 2 as const;
+
+/** Display name of the one default project created for a legacy workspace. */
+export const DEFAULT_PROJECT_NAME = 'My chats' as const;
+
+/**
+ * Version of the product-owned session metadata embedded in the Pi session
+ * header. Independent of the Pi header version (`3`) and of the workspace
+ * product schema version.
+ */
+export const SESSION_METADATA_VERSION = 1 as const;
 
 export const MEMORY_SCOPES = ['off', 'workspace', 'global'] as const;
 export type MemoryScope = (typeof MEMORY_SCOPES)[number];
@@ -42,8 +52,35 @@ export type InputModality = (typeof INPUT_MODALITIES)[number];
 export const MODEL_SOURCES = ['declared', 'probed', 'user'] as const;
 export type ModelSource = (typeof MODEL_SOURCES)[number];
 
+/**
+ * Service-reported wire model identifiers are kept separate from the safe
+ * internal model id used for catalog keys and filenames. Wire ids may contain
+ * `vendor/model` forms and other printable characters, are bounded to 200
+ * characters and never contain control characters or whitespace.
+ */
+export const MODEL_WIRE_ID_MAX_LENGTH = 200 as const;
+const WIRE_MODEL_ID_PATTERN = new RegExp(`^[\\x21-\\x7E]{1,${MODEL_WIRE_ID_MAX_LENGTH}}$`);
+
+/** Capabilities tracking stores evidence for, per protocol/endpoint/model/version. */
+export const CAPABILITY_NAMES = ['contextWindow', 'maxOutputTokens', 'input', 'thinking'] as const;
+export type CapabilityName = (typeof CAPABILITY_NAMES)[number];
+
+/** Honest capability evidence labels (ADR 0008 item 7). */
+export const CAPABILITY_EVIDENCE_SOURCES = ['declared', 'probed', 'user', 'unknown'] as const;
+export type CapabilityEvidenceSource = (typeof CAPABILITY_EVIDENCE_SOURCES)[number];
+
+/** Closed evidence-record version; a newer value is refused by the schema. */
+export const CAPABILITY_EVIDENCE_VERSION = 1 as const;
 export const THINKING_LEVELS = ['minimal', 'low', 'medium', 'high'] as const;
-export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+/**
+ * Thinking level ids include the four canonical product levels plus bounded
+ * provider-native choice ids (for example `xhigh`, `max`, `none`). The closed
+ * schema validates the bounded token shape so legacy documents stay readable
+ * while provider-native choices need no open string field.
+ */
+export const THINKING_LEVEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+export const thinkingLevelSchema = z.string().regex(THINKING_LEVEL_PATTERN);
+export type ThinkingLevel = string;
 
 export const WORKSPACE_SOURCE_KINDS = ['pi-folder', 'git', 'manual'] as const;
 export type WorkspaceSourceKind = (typeof WORKSPACE_SOURCE_KINDS)[number];
@@ -75,6 +112,7 @@ const UUID_PATTERN =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 const idSchema = z.string().regex(ID_PATTERN);
+const wireModelIdSchema = z.string().regex(WIRE_MODEL_ID_PATTERN);
 const recordIdSchema = z.string().regex(RECORD_ID_PATTERN);
 const uuidSchema = z.string().regex(UUID_PATTERN);
 const isoTimestampSchema = z.iso.datetime();
@@ -104,7 +142,7 @@ export type ModelReference = z.infer<typeof modelReferenceSchema>;
  */
 export const thinkingSchema = z.strictObject({
   enabled: z.boolean().optional(),
-  level: z.enum(THINKING_LEVELS).optional(),
+  level: thinkingLevelSchema.optional(),
 });
 export type ThinkingConfig = z.infer<typeof thinkingSchema>;
 
@@ -191,6 +229,29 @@ export type ProviderDocument = Omit<SchemaProvider, 'headers' | 'options'> & {
   options?: ProviderOptionSlots;
 };
 
+const capabilityEvidenceValueSchema = z.union([
+  z.number().int().positive(),
+  z.array(z.enum(INPUT_MODALITIES)).min(1),
+  z.record(z.string(), z.string()),
+]);
+
+/**
+ * One capability fact qualified by its protocol, canonical endpoint, exact
+ * service wire model id and evidence version. `unknown` entries carry no
+ * value, so an unknown limit is never confused with the app's conservative
+ * request budget.
+ */
+export const capabilityEvidenceSchema = z.strictObject({
+  capability: z.enum(CAPABILITY_NAMES),
+  source: z.enum(CAPABILITY_EVIDENCE_SOURCES),
+  protocol: z.enum(PROVIDER_PROTOCOLS),
+  endpoint: z.string().min(1),
+  model: wireModelIdSchema,
+  version: z.literal(CAPABILITY_EVIDENCE_VERSION),
+  value: capabilityEvidenceValueSchema.optional(),
+});
+export type CapabilityEvidenceEntry = z.infer<typeof capabilityEvidenceSchema>;
+
 export const modelSchema = z.strictObject({
   id: idSchema,
   provider: idSchema,
@@ -206,6 +267,10 @@ export const modelSchema = z.strictObject({
     })
     .optional(),
   source: z.enum(MODEL_SOURCES),
+  /** Exact service-reported model id when it differs from the safe internal id. */
+  wireId: wireModelIdSchema.optional(),
+  /** Capability evidence; absent means unknown legacy records. */
+  capabilityEvidence: z.array(capabilityEvidenceSchema).max(64).optional(),
 });
 export type ModelDocument = z.infer<typeof modelSchema>;
 
@@ -260,8 +325,72 @@ export const sessionIndexEntrySchema = z.strictObject({
   title: z.string(),
   updatedAt: isoTimestampSchema,
   archived: z.boolean().default(false),
+  /** Exactly one project membership inside this workspace. */
+  projectId: uuidSchema,
+  /** Canonical last-used provider location key, for destination-change confirmation. */
+  lastDestination: z.string().min(1).max(2048).optional(),
 });
 export type SessionIndexEntry = z.infer<typeof sessionIndexEntrySchema>;
+
+/**
+ * Project defaults overlay inside the workspace configuration layer. The
+ * closed allowlist carries no provider record, base URL, LAN consent,
+ * credential reference, trust or execution permission, so a project default
+ * can narrow workspace behaviour but never widen authority.
+ */
+export const projectDefaultsSchema = z.strictObject({
+  provider: idSchema.nullable().optional(),
+  model: modelReferenceSchema.nullable().optional(),
+  profile: idSchema.nullable().optional(),
+  thinking: thinkingSchema.optional(),
+  useCase: idSchema.nullable().optional(),
+  fallbackModels: z.array(modelReferenceSchema).optional(),
+  systemPrompt: z.string().optional(),
+  memory: z.enum(MEMORY_SCOPES).optional(),
+  tools: toolPolicySchema.optional(),
+  preprocessing: preprocessingPolicySchema.optional(),
+});
+export type ProjectDefaults = z.infer<typeof projectDefaultsSchema>;
+
+/** One project inside a Workspace: stable opaque UUID, renameable name, archive and defaults. */
+export const projectSchema = z.strictObject({
+  id: uuidSchema,
+  name: z.string().min(1),
+  archived: z.boolean().default(false),
+  instructions: z
+    .strictObject({
+      agentsMd: z.string().nullable().default(null),
+      notes: z.string().nullable().default(null),
+    })
+    .default(() => ({ agentsMd: null, notes: null })),
+  defaults: projectDefaultsSchema.optional(),
+});
+export type ProjectDocument = z.infer<typeof projectSchema>;
+
+/** Bounded Pi entry id stored in trusted local context provenance. */
+const sessionEntryIdSchema = z.string().min(1).max(256);
+
+/** Active assistant/profile identity and version captured with the prompt. */
+export const sessionAssistantIdentitySchema = z.strictObject({
+  id: idSchema,
+  version: z.number().int().positive(),
+});
+export type SessionAssistantIdentity = z.infer<typeof sessionAssistantIdentitySchema>;
+
+/**
+ * Product-owned session metadata stored under the Pi header's `piMobile`
+ * extension field. `contextEntryIds` are trusted local ids for injected
+ * context entries, kept separate from user-authored entries; `assistant`
+ * records the active profile identity and version so labels never depend on
+ * matching current prompt text. Legacy payloads have no such field and remain
+ * readable through the frozen legacy resolver.
+ */
+export const sessionMetadataSchema = z.strictObject({
+  schemaVersion: z.literal(SESSION_METADATA_VERSION),
+  contextEntryIds: z.array(sessionEntryIdSchema),
+  assistant: sessionAssistantIdentitySchema,
+});
+export type SessionMetadata = z.infer<typeof sessionMetadataSchema>;
 
 export const workspaceSourceSchema = z.strictObject({
   kind: z.enum(WORKSPACE_SOURCE_KINDS),
@@ -302,6 +431,10 @@ export const workspaceSchema = z.strictObject({
     .default(() => ({ agentsMd: null, notes: null })),
   memoryScope: z.enum(MEMORY_SCOPES).default('off'),
   memory: z.enum(MEMORY_SCOPES).optional(),
+  /** Project list inside this workspace. At least one project always exists. */
+  projects: z.array(projectSchema).min(1),
+  defaultProjectId: uuidSchema,
+  lastActiveProjectId: uuidSchema,
   sessionIndex: z.array(sessionIndexEntrySchema).default(() => []),
   trust: z.enum(WORKSPACE_TRUST_VALUES).default('untrusted'),
   policy: z
@@ -378,6 +511,18 @@ export const modelKnownPaths: KnownPathTree = {
   thinking: true,
   cost: { inputPerMTok: true, outputPerMTok: true },
   source: true,
+  wireId: true,
+  capabilityEvidence: {
+    [ARRAY_ELEMENT_SCHEMA_KEY]: {
+      capability: true,
+      source: true,
+      protocol: true,
+      endpoint: true,
+      model: true,
+      version: true,
+      value: true,
+    },
+  },
 };
 
 export const modelReferenceKnownPaths: KnownPathTree = { provider: true, model: true };
@@ -425,6 +570,27 @@ const configLayerValueKnownPaths: KnownPathTree = {
  * document can be normalized before version dispatch. The v1 schema (strict)
  * still refuses those keys after a v0 upgrade is not applied.
  */
+export const projectDefaultsKnownPaths: KnownPathTree = {
+  provider: true,
+  model: modelReferenceKnownPaths,
+  profile: true,
+  thinking: { enabled: true, level: true },
+  useCase: true,
+  fallbackModels: { [ARRAY_ELEMENT_SCHEMA_KEY]: modelReferenceKnownPaths },
+  systemPrompt: true,
+  memory: true,
+  tools: { enabled: true },
+  preprocessing: { enabled: true, label: true },
+};
+
+export const projectKnownPaths: KnownPathTree = {
+  id: true,
+  name: true,
+  archived: true,
+  instructions: { agentsMd: true, notes: true },
+  defaults: projectDefaultsKnownPaths,
+};
+
 export const workspaceInputKnownPaths: KnownPathTree = {
   ...configLayerValueKnownPaths,
   workspace_id: true,
@@ -433,8 +599,18 @@ export const workspaceInputKnownPaths: KnownPathTree = {
   source: { kind: true, location: true },
   instructions: { agentsMd: true, notes: true },
   memoryScope: true,
+  projects: { [ARRAY_ELEMENT_SCHEMA_KEY]: projectKnownPaths },
+  defaultProjectId: true,
+  lastActiveProjectId: true,
   sessionIndex: {
-    [ARRAY_ELEMENT_SCHEMA_KEY]: { id: true, title: true, updatedAt: true, archived: true },
+    [ARRAY_ELEMENT_SCHEMA_KEY]: {
+      id: true,
+      title: true,
+      updatedAt: true,
+      archived: true,
+      projectId: true,
+      lastDestination: true,
+    },
   },
   trust: true,
   policy: {
@@ -454,3 +630,9 @@ export const catalogKnownPaths: KnownPathTree = {
 };
 
 export const configLayerKnownPaths: KnownPathTree = configLayerValueKnownPaths;
+
+export const sessionMetadataKnownPaths: KnownPathTree = {
+  schemaVersion: true,
+  contextEntryIds: { [ARRAY_ELEMENT_SCHEMA_KEY]: true },
+  assistant: { id: true, version: true },
+};

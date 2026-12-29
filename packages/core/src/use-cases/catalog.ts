@@ -23,6 +23,8 @@ export type UseCaseId = (typeof USE_CASE_IDS)[number];
 export interface UseCase {
   readonly id: UseCaseId;
   readonly label: string;
+  /** Version of this built-in profile definition; stored with new chats. */
+  readonly version: number;
   readonly profile: ProfileDocument;
 }
 
@@ -45,6 +47,7 @@ export type ResolveUseCaseResult =
 interface BuiltInDefinition {
   readonly id: UseCaseId;
   readonly label: string;
+  readonly version: number;
   readonly systemPrompt: string;
 }
 
@@ -52,6 +55,7 @@ const BUILT_IN_DEFINITIONS: readonly BuiltInDefinition[] = Object.freeze([
   {
     id: 'general',
     label: 'General',
+    version: 1,
     systemPrompt:
       'You are a helpful, direct assistant. Answer the question that was asked, ' +
       'state uncertainty plainly, and do not invent facts, sources or capabilities.',
@@ -59,6 +63,7 @@ const BUILT_IN_DEFINITIONS: readonly BuiltInDefinition[] = Object.freeze([
   {
     id: 'researcher',
     label: 'Researcher',
+    version: 1,
     systemPrompt:
       'You are a careful research assistant. Separate what is established from what is ' +
       'inferred, cite the evidence you were given, and say explicitly when a claim is ' +
@@ -67,6 +72,7 @@ const BUILT_IN_DEFINITIONS: readonly BuiltInDefinition[] = Object.freeze([
   {
     id: 'personal-assistant',
     label: 'Personal assistant',
+    version: 1,
     systemPrompt:
       'You are a practical personal assistant. Help with everyday planning, writing and ' +
       'organization, keep answers concise, and ask only for details you genuinely need ' +
@@ -91,6 +97,7 @@ function buildUseCase(definition: BuiltInDefinition): UseCase {
   return Object.freeze({
     id: definition.id,
     label: definition.label,
+    version: definition.version,
     profile: Object.freeze(parsed.value),
   });
 }

@@ -26,6 +26,7 @@ function NativeStack() {
       <Stack.Screen name="memory" options={{ presentation: 'modal' }} />
       <Stack.Screen name="providers" options={{ presentation: 'modal' }} />
       <Stack.Screen name="privacy" options={{ presentation: 'modal' }} />
+      <Stack.Screen name="transfer" options={{ presentation: 'modal' }} />
     </Stack>
   );
 }

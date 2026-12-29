@@ -17,9 +17,11 @@
  * - auth and any other header come from `ProviderCredentials`, which keeps
  *   header values non-enumerable; the transport-only request description adds
  *   `content-type` and `accept`;
- * - `anthropic-version` is copied from the provider document's header or
- *   option of that name **only when present** (a non-empty string). No default
- *   version is ever invented;
+ * - the documented non-secret Anthropic headers `anthropic-version` and
+ *   `anthropic-dangerous-direct-browser-access` are copied from the provider
+ *   document's header or option of that name **only when present** (a
+ *   non-empty string). No default version or browser directive is ever
+ *   invented, and no other configured provider header is forwarded;
  * - the system prompt is the top-level `system` field, never a message;
  * - the body is `{ model, max_tokens, stream: true, messages }`, plus
  *   `thinking: { type: 'enabled', budget_tokens }` only when thinking is
@@ -46,26 +48,61 @@
  */
 
 import { readProviderAuthority } from '../../contracts/authority.js';
+import { modelWireId } from '../../providers/model-identity.js';
+import {
+  capabilityThinkingEncodable,
+  resolveRequestThinking,
+} from '../../providers/capabilities.js';
 import type { ProviderCredentials } from '../credentials.js';
 import { createTransportError, type TransportError } from '../errors.js';
 import type { StreamErrorEvent, StreamEvent, StreamStopReason, StreamUsage } from '../events.js';
-import type { TransportMessageRole, TransportRequest } from '../port.js';
+import { encodeBase64 } from '../base64.js';
+import { normalizeTransportContent, validateTransportMessageParts } from '../parts.js';
+import type { TransportMessage, TransportMessageRole, TransportRequest } from '../port.js';
 import type { SseEvent } from '../sse.js';
+
+/** Versioned typed-part encoder contract (ADR 0009 Decision 6). */
+export const ANTHROPIC_MESSAGES_ENCODER_VERSION = 1 as const;
 
 /** The path appended to the provider base URL. */
 const MESSAGES_SEGMENTS = Object.freeze(['v1', 'messages'] as const);
 
+/** Reviewed non-secret Anthropic configuration headers forwarded as-is. */
+const ANTHROPIC_CONFIG_HEADER_NAMES = Object.freeze([
+  'anthropic-version',
+  'anthropic-dangerous-direct-browser-access',
+] as const);
+
+/** One ordered typed content block in an Anthropic messages request body. */
+export type AnthropicMessagesContentBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | {
+      readonly type: 'image';
+      readonly source: {
+        readonly type: 'base64';
+        readonly media_type: 'image/jpeg';
+        readonly data: string;
+      };
+    }
+  | {
+      readonly type: 'document';
+      readonly source: {
+        readonly type: 'base64';
+        readonly media_type: 'application/pdf';
+        readonly data: string;
+      };
+      readonly title: string;
+    };
+
 /** One message in the Anthropic messages request body. */
 export interface AnthropicMessagesMessage {
   readonly role: Exclude<TransportMessageRole, 'tool'>;
-  readonly content: string;
+  readonly content: string | readonly AnthropicMessagesContentBlock[];
 }
 
 /** Extended-thinking request fields, emitted only when fully resolved. */
-export interface AnthropicMessagesThinking {
-  readonly type: 'enabled';
-  readonly budget_tokens: number;
-}
+export type AnthropicMessagesThinking =
+  { readonly type: 'enabled'; readonly budget_tokens: number } | { readonly type: 'disabled' };
 
 /** Request body fields the adapter emits. Unknown fields are never added. */
 export interface AnthropicMessagesBody {
@@ -189,23 +226,68 @@ function thinkingConfig(
   request: TransportRequest,
   maxTokens: number,
 ): AnthropicMessagesThinking | undefined {
-  const { enabled, level } = request.thinking;
-  if (!enabled || level === undefined) {
+  const resolved = resolveRequestThinking(request.provider, request.model, request.thinking);
+  if (!capabilityThinkingEncodable('anthropic-messages', resolved, maxTokens)) {
     return undefined;
   }
-  const declared = request.model.thinking;
-  if (declared === undefined || !Object.prototype.hasOwnProperty.call(declared, level)) {
+  if (resolved.mode === 'off') {
+    return { type: 'disabled' };
+  }
+  if (resolved.native === undefined) {
     return undefined;
   }
-  const raw: string | undefined = declared[level];
-  if (raw === undefined || !/^[1-9][0-9]*$/.test(raw)) {
-    return undefined;
-  }
-  const budget = Number(raw);
-  if (!Number.isSafeInteger(budget) || budget >= maxTokens) {
+  const budget = Number(resolved.native);
+  if (!Number.isSafeInteger(budget)) {
     return undefined;
   }
   return { type: 'enabled', budget_tokens: budget };
+}
+
+function encodeAnthropicContent(
+  message: TransportMessage,
+): string | readonly AnthropicMessagesContentBlock[] {
+  if (typeof message.content === 'string') {
+    return message.content;
+  }
+  const validation = validateTransportMessageParts(message);
+  if (!validation.ok) {
+    throw new RangeError('Unsupported attachment content part.');
+  }
+  if (message.role !== 'user') {
+    throw new RangeError('Unsupported attachment content part.');
+  }
+  const parts = normalizeTransportContent(message.content);
+  return parts.map((part): AnthropicMessagesContentBlock => {
+    if (part.type === 'text') {
+      return { type: 'text', text: part.text };
+    }
+    const reference = part.attachment.reference;
+    if (part.type === 'image') {
+      if (reference.format !== 'jpeg' || reference.mimeType !== 'image/jpeg') {
+        throw new RangeError('Unsupported attachment content part.');
+      }
+      return {
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: 'image/jpeg',
+          data: encodeBase64(part.attachment.bytes),
+        },
+      };
+    }
+    if (reference.format !== 'pdf' || reference.mimeType !== 'application/pdf') {
+      throw new RangeError('Unsupported attachment content part.');
+    }
+    return {
+      type: 'document',
+      source: {
+        type: 'base64',
+        media_type: 'application/pdf',
+        data: encodeBase64(part.attachment.bytes),
+      },
+      title: reference.filename,
+    };
+  });
 }
 
 function assertMaxOutputTokens(value: number): number {
@@ -236,20 +318,22 @@ export function buildAnthropicMessagesRequest(
       headers[name] = value;
     }
   }
-  const version = providerConfigString(request, 'anthropic-version');
-  if (version !== undefined) {
-    headers['anthropic-version'] = version;
+  for (const name of ANTHROPIC_CONFIG_HEADER_NAMES) {
+    const value = providerConfigString(request, name);
+    if (value !== undefined) {
+      headers[name] = value;
+    }
   }
 
   const messages: AnthropicMessagesMessage[] = request.messages.map((message) => ({
     // Anthropic has no `tool` role: a tool result is a user turn.
     role: message.role === 'assistant' ? 'assistant' : 'user',
-    content: message.content,
+    content: encodeAnthropicContent(message),
   }));
 
   const maxTokens = assertMaxOutputTokens(request.maxOutputTokens);
   const common = {
-    model: request.model.id,
+    model: modelWireId(request.model),
     max_tokens: maxTokens,
     stream: true as const,
     messages,

@@ -321,12 +321,12 @@ function asText(value: unknown): string | undefined {
 // ---------------------------------------------------------------------------
 
 describe('IndexedDB schema', () => {
-  it('initializes a fresh database at the current revision with every v1, v2 and v3 store and index', async () => {
+  it('initializes a fresh database at the current revision with every v1..v5 store and index', async () => {
     const harness = await createHarness();
 
     const database = await openRaw(harness.name);
     try {
-      expect(database.version).toBe(3);
+      expect(database.version).toBe(5);
       for (const name of [
         'meta',
         'workspaces',
@@ -335,6 +335,10 @@ describe('IndexedDB schema', () => {
         'vault',
         'provider_catalog',
         'provider_secrets',
+        'attachment_manifests',
+        'attachment_records',
+        'attachment_blobs',
+        'search_audits',
       ]) {
         expect(database.objectStoreNames.contains(name)).toBe(true);
       }
@@ -352,23 +356,23 @@ describe('IndexedDB schema', () => {
       database.close();
     }
 
-    expect(await readMetaValue(harness.name)).toBe('3');
+    expect(await readMetaValue(harness.name)).toBe('5');
 
     // A reopen keeps the revision and the data.
     harness.store.close();
     await harness.store.open();
-    expect(await readMetaValue(harness.name)).toBe('3');
+    expect(await readMetaValue(harness.name)).toBe('5');
     expect(await harness.store.list()).toHaveLength(0);
   });
 
   it('refuses a newer existing database and never downgrades it', async () => {
     const name = newDatabaseName();
     const newer = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(name, 4);
+      const request = indexedDB.open(name, 6);
       request.onupgradeneeded = () => {
         request.result
           .createObjectStore('meta', { keyPath: 'key' })
-          .put({ key: SCHEMA_REVISION_KEY, value: '4' });
+          .put({ key: SCHEMA_REVISION_KEY, value: '6' });
       };
       request.onsuccess = () => {
         resolve(request.result);
@@ -391,11 +395,11 @@ describe('IndexedDB schema', () => {
 
     const untouched = await openRaw(name);
     try {
-      expect(untouched.version).toBe(4);
+      expect(untouched.version).toBe(6);
     } finally {
       untouched.close();
     }
-    expect(await readMetaValue(name)).toBe('4');
+    expect(await readMetaValue(name)).toBe('6');
   });
 });
 
@@ -447,11 +451,13 @@ describe('IndexedDB sessions', () => {
     });
     expect(created.revision).toBe(1);
     expect((await harness.store.getSession(WORKSPACE_A, SESSION_A)).payload).toBe(first.text);
+    const projectId = (await harness.store.get(WORKSPACE_A)).document.defaultProjectId;
     expect(await indexEntry(harness.store, WORKSPACE_A, SESSION_A)).toEqual({
       id: SESSION_A,
       title: first.title,
       updatedAt: T1,
       archived: false,
+      projectId,
     });
 
     const renamed = await harness.store.renameSession({

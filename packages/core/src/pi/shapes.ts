@@ -50,6 +50,7 @@ const messageSchema = z.looseObject({
   role: z.enum(PI_MESSAGE_ROLES),
   content: z.union([z.string(), z.array(contentBlockSchema)]),
   timestamp: z.number().optional(),
+  piMobileCitations: z.unknown().optional(),
 });
 export type PiMessage = z.infer<typeof messageSchema>;
 
@@ -129,6 +130,16 @@ const usagePaths: KnownPathTree = {
   cost: costPaths,
 };
 
+const citationPaths: KnownPathTree = {
+  version: true,
+  title: true,
+  url: true,
+  startIndex: true,
+  endIndex: true,
+  attribution: true,
+  retrievedAt: true,
+};
+
 const messagePaths: KnownPathTree = {
   role: true,
   content: { '*': { type: true } },
@@ -140,6 +151,10 @@ const messagePaths: KnownPathTree = {
   thinkingLevel: true,
   usage: usagePaths,
   stopReason: true,
+  piMobileCitations: {
+    schemaVersion: true,
+    citations: { '*': citationPaths },
+  },
 };
 
 const entryBasePaths: KnownPathTree = {

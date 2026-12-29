@@ -67,14 +67,21 @@ contracts, not additional authorities.
 
 In F1 storage, each stored session payload is exactly a Pi JSONL document (header plus entries)
 produced and consumed only through this codec, and it lives in a separate encrypted record. The
-workspace document holds only the session index entry (id, title, archive flag, timestamps), so
-listing decrypts the small index and never a payload. The mobile and Web shells never write a Pi
-session file; session bytes reach storage only through the codec.
+workspace document holds the session index entry (id, title, archive flag, timestamps and exactly
+one project membership), so listing decrypts the small index and never a payload. Projects are
+lightweight metadata inside the encrypted workspace document (`projects`, `defaultProjectId`,
+`lastActiveProjectId`); they are not a Pi concept and never alter Pi session bytes. The mobile and
+Web shells never write a Pi session file; session bytes reach storage only through the codec.
+
+A pre-project (product `schemaVersion: 1`) workspace upgrades forward once to `schemaVersion: 2`,
+receiving one default project named "My chats" and assigning every original session index entry to
+it exactly once while leaving every Pi JSONL payload byte-identical. Workspaces are never merged by
+display name.
 
 Version mapping is explicit and one-way: Pi's session header `version` is a Pi format version, not
-the product `schemaVersion`. The product schema is `1`; the Pi header is `3`. They are independent,
+the product `schemaVersion`. The product schema is `2`; the Pi header is `3`. They are independent,
 and no Pi tag is encoded inside a product contract. A Pi upgrade never silently changes the product
-schema. See [`docs/architecture.md`](architecture.md) §10.
+schema. See [`docs/architecture.md`](architecture.md) §11.
 
 ## 3. Precedence translation
 
@@ -127,6 +134,18 @@ Pi is an evolving format, so the codec is lossless where it cannot be authoritat
 
 Retention is not endorsement: an unknown line survives a round trip, but it grants no capability
 and is never treated as a known record.
+
+**Product citation metadata (plan step 24).** An assistant message may carry one reserved product
+extension key, `piMobileCitations`: `{ "schemaVersion": 1, "citations": [ ... ] }`, where each
+validated citation has `version: 1`, a bounded plain-text `title`, a safe `http`/`https` `url` with
+no userinfo/control characters, a non-empty UTF-16 `startIndex`/`endIndex` span inside that
+assistant's returned text, caller-supplied `retrievedAt` and `attribution`, and no provider id, raw
+query, wire data or continuation value. The key is metadata on the known message record only;
+text-only and uncited messages omit it entirely so existing Pi fixtures and uncited round trips stay
+byte-identical. Both write and read validate strictly: an unknown schema version/field, unsafe URL,
+invalid span, injected control text or duplicate entry is omitted closed, so tampered imported
+metadata renders inert. `citations.md` is derived deterministically from these persisted citations
+in transcript order and never adds content of its own.
 
 ## 6. Drift log and upgrade policy
 
@@ -189,20 +208,52 @@ Every retained Pi fixture is reproducible from its recorded source:
 
 See [ADR 0003](adr/0003-secret-ref.md).
 
-## 9. What F5 owns
+## 9. Import/export delivery (plan step 21)
 
-F5 owns the real import/export flow, and this document does not claim it:
+The reviewed preview-first flow now delivers the F5 surface through one pure core portability
+module, one bounded storage ZIP container boundary (`fflate` 0.8.4) and atomic encrypted-store
+commit:
 
-- Reading files and archives with byte caps, strict UTF-8 and archive confinement.
-- Projecting Pi sessions, `models.json`, settings and prompt material into workspace bundles.
-- Scanning opaque content on export, previewing the result, and obtaining consent.
-- Dropping credential values with count-only warnings.
-- Deciding archive roles, counts and hashes, and materializing `workspace.zip`.
-- Round-trip tests over the reference corpus and the as-shipped fixtures.
+- **Archive shape.** `workspace.zip` carries `workspace.json` (product schema 2, including the
+  project list, default/last-active project IDs and per-session project membership),
+  `sessions/<sessionId>.jsonl`, workspace-scope `memory/<id>.md`, read-only `prompts/` projections,
+  `config/model-profile.json` (versioned secret-free catalog plus validated profiles) and optional
+  `attachments/<sessionId>/<attachmentId>/…` only by explicit opt-in. Project mapping is metadata
+  inside `workspace.json`; a project is never a separate archive or trust boundary.
+- **Bounded validation.** Paths are relative safe segments (no absolute/drive/backslash/NUL/
+  control/traversal), with duplicate and case-collision refusal; entry count, per-entry/total
+  compressed and uncompressed bytes, compression ratio, store/deflate methods, encryption flags,
+  local/central header consistency, CRC-32, exact inflated size and truncation are checked before
+  staging. Newer product/Pi/attachment/projection versions are refused closed.
+- **Standalone imports.** Pi `session.jsonl`, `models.json`, prompt/profile Markdown, profile JSON
+  and `model-profile.json` are parsed through the existing codecs/contracts. Unknown Pi lines stay
+  opaque inert data byte-identically. `models.json` credential values are dropped with a count-only
+  warning; wire model IDs are mapped to safe internal IDs. Duplicate IDs/occupied prompt fields are
+  visible preview conflicts. Imports never grant trust, tools/preprocessing execution, LAN consent,
+  endpoint authorization or credentials; credential slots are stripped and LAN consent forced off,
+  so an explicit reconnect is required.
+- **Preview, consent and scan.** Preview reports files, sizes, projects, conflicts, attachment choice,
+  what leaves encryption and the scan state with zero durable writes/network. Confirmation commits
+  one transaction across workspace, sessions, memory, attachments and catalog, rolling back on any
+  failure. Export scans every free-form entry and the final archive bytes before any download.
+- **Native delivery.** The approved native document picker/file reader supports native import
+  preview/confirm. After a clean export preview, native `workspace.zip` and redacted
+  `support-bundle.zip` export use the already-approved `expo-file-system` 19.0.24 directory picker
+  (`Directory.pickDirectoryAsync`) and folder create/write APIs to save exactly that archive into a
+  user-chosen folder. Picker cancellation is silent (no write/no error), an existing archive name in
+  the chosen folder is never overwritten, the created file is checked for existence and size, and a
+  failed write deletes only the newly created partial file (best effort) before reporting a
+  filename-only status (no filesystem paths/URIs). No sharing dependency or new package was added.
+  Physical-device evidence for the real OS folder picker remains owner gate **H4** and is not
+  claimed here.
 
-F0 delivers the contracts, the bounded codec and the security primitives those flows will use.
-F1 persists Pi JSONL session payloads through the same codec; that is local storage, not
-import/export, and it does not claim any F5 flow.
+F0 delivered the contracts, bounded codec and security primitives; F1 persists Pi JSONL payloads
+through the same codec; later rows add the attachment manifest references inside optional
+`attachments/<sessionId>/<attachmentId>/…` archive entries and strict optional `piMobileCitations`
+metadata on assistant messages (uncited payloads stay byte-identical). Physical-device native
+folder-picker/picker evidence (H4) and live-provider evidence (H5/H6) remain owner-run and are not
+claimed by this document. Imported profiles/settings/archives never grant trust, execution, LAN
+consent, endpoint authorization or credentials.
 
 ## 10. No universal compatibility claim
 

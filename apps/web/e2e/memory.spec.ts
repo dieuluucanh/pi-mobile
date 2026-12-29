@@ -64,7 +64,6 @@ async function backToWorkspaces(page: Page): Promise<void> {
 }
 
 test('memory persists, edits, pins, deletes and respects workspace scope', async ({ page }) => {
-  await page.goto('/');
   await createE2eVault(page);
   await createMemoryWorkspace(page, WORKSPACE_A);
   await openE2eWorkspace(page, WORKSPACE_A);

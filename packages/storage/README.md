@@ -43,15 +43,18 @@ IndexedDB or `node:sqlite`.
   session payloads, vault entries and reserved memory records are AES-256-GCM ciphertext. There is
   no plaintext fallback when the vault is locked or a key is unavailable.
 - **Record AAD binds identity.** `encodeAad({ domain: 'pi-mobile', kind, id, revision })` is
-  `uint32be(len) || utf8(field)` over domain, kind, id and decimal revision. Kinds are `workspace`,
-  `session` and `memory`; a session id is `<workspaceId>/<sessionId>`.
+  `uint32be(len) || utf8(field)` over domain, kind, id and decimal revision. Kinds include
+  `workspace`, `session`, `memory`, `provider-catalog`, `provider-secret` and the revision-4/5
+  attachment/audit records; a session id is `<workspaceId>/<sessionId>` and attachment/audit ids bind
+  their owning workspace/session.
 - **No plaintext metadata.** The SQL tables and object stores hold ciphertext, opaque ids and a
-  revision only. Titles, archive flags and timestamps live in the encrypted workspace document, so
-  listing decrypts only that small index. T17 stays H2-pending and unused by this design.
+  revision only. Titles, archive flags, timestamps, endpoints, secret values, filenames, MIME types,
+  queries and page content live only inside encrypted records, so listing decrypts only the small
+  workspace index. T17 was recorded rejected at H2 (2026-12-22) and stays unused by this design.
 - **Optimistic concurrency.** Every session mutation updates the index entry and the payload in one
   transaction with `WHERE revision = expected`; a lost race is `Conflict` and both records are
   restored.
-- **Fail-closed revisions.** A fresh database is initialized at the current revision (2) in one
+- **Fail-closed revisions.** A fresh database is initialized at the current revision (5) in one
   transaction; older ones migrate forward one step per transaction; newer, downgraded or corrupt
   revisions are refused and never partially read.
 - **No ambient clock or id source.** `ports.ts` has no `Clock` or `IdGenerator`: callers pass an

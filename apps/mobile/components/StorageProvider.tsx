@@ -18,13 +18,14 @@ import {
 
 import type { VaultState } from '@pi-mobile/storage';
 
-import { getMobileStorage, type MobileStorage } from '../lib/storage';
+import { getMobileStorage, type MobileBoot, type MobileStorage } from '../lib/storage';
 
 interface StorageContextValue {
   readonly storage: MobileStorage | null;
   readonly vaultState: VaultState;
+  readonly boot: MobileBoot | null;
   readonly bootFailed: boolean;
-  /** Re-read the vault state after an operation that changed it. */
+  /** Re-read the vault state and boot decision after an operation changed it. */
   refreshVaultState(): void;
 }
 
@@ -33,6 +34,7 @@ const StorageContext = createContext<StorageContextValue | null>(null);
 export function StorageProvider({ children }: { readonly children: ReactNode }) {
   const [storage, setStorage] = useState<MobileStorage | null>(null);
   const [vaultState, setVaultState] = useState<VaultState>('new');
+  const [boot, setBoot] = useState<MobileBoot | null>(null);
   const [bootFailed, setBootFailed] = useState(false);
 
   useEffect(() => {
@@ -44,6 +46,7 @@ export function StorageProvider({ children }: { readonly children: ReactNode }) 
         }
         setStorage(value);
         setVaultState(value.vault.state);
+        setBoot(value.boot);
       })
       .catch(() => {
         if (active) {
@@ -58,12 +61,13 @@ export function StorageProvider({ children }: { readonly children: ReactNode }) 
   const refreshVaultState = useCallback(() => {
     if (storage !== null) {
       setVaultState(storage.vault.state);
+      setBoot(storage.boot);
     }
   }, [storage]);
 
   const value = useMemo(
-    () => ({ storage, vaultState, bootFailed, refreshVaultState }),
-    [storage, vaultState, bootFailed, refreshVaultState],
+    () => ({ storage, vaultState, boot, bootFailed, refreshVaultState }),
+    [storage, vaultState, boot, bootFailed, refreshVaultState],
   );
 
   return <StorageContext.Provider value={value}>{children}</StorageContext.Provider>;

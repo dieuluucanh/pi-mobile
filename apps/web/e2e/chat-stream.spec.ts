@@ -22,7 +22,6 @@ import {
 import type { Page } from '@playwright/test';
 
 test('a streamed reply appears and Stop aborts it', async ({ page }) => {
-  await page.goto('/');
   await createE2eVault(page);
 
   await openE2eProviders(page);
@@ -39,6 +38,7 @@ test('a streamed reply appears and Stop aborts it', async ({ page }) => {
 
   await page.locator('#new-session-use-case').selectOption('general');
   await page.getByRole('button', { name: 'New session' }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
 
   // The canonical destination origin is visible before sending.
   await expect(page.getByRole('status').filter({ hasText: 'Sending to' })).toContainText(
@@ -65,7 +65,6 @@ test('a streamed reply appears and Stop aborts it', async ({ page }) => {
  * provider with one model, a workspace and one open chat.
  */
 async function openChatWithFakeProvider(page: Page, name: string) {
-  await page.goto('/');
   await createE2eVault(page);
   await openE2eProviders(page);
   await createE2eProvider(page, {
@@ -79,6 +78,7 @@ async function openChatWithFakeProvider(page: Page, name: string) {
   await openE2eWorkspace(page, name);
   await page.locator('#new-session-use-case').selectOption('general');
   await page.getByRole('button', { name: 'New session' }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
   await expect(page.getByRole('status').filter({ hasText: 'Sending to' })).toContainText(
     FAKE_PROVIDER_ORIGIN,
   );

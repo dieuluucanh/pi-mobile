@@ -23,19 +23,21 @@ import {
   parseWorkspaceDocument,
   type ParseOptions,
 } from './parse.js';
-import type {
-  ConfigCatalog,
-  ConfigLayerDocument,
-  MemoryScope,
-  ModelDocument,
-  ModelReference,
-  PreprocessingPolicyData,
-  ProviderDocument,
-  ThinkingConfig,
-  ThinkingLevel,
-  ToolPolicyData,
-  WorkspaceDocument,
-  WorkspaceTrust,
+import {
+  PRODUCT_SCHEMA_VERSION,
+  type ConfigCatalog,
+  type ConfigLayerDocument,
+  type MemoryScope,
+  type ModelDocument,
+  type ModelReference,
+  type PreprocessingPolicyData,
+  type ProjectDefaults,
+  type ProviderDocument,
+  type ThinkingConfig,
+  type ThinkingLevel,
+  type ToolPolicyData,
+  type WorkspaceDocument,
+  type WorkspaceTrust,
 } from './schema.js';
 
 /**
@@ -135,8 +137,9 @@ export interface ResolvedFallback {
  * here.
  */
 export interface ResolvedConfig {
-  readonly schemaVersion: 1;
+  readonly schemaVersion: typeof PRODUCT_SCHEMA_VERSION;
   readonly workspaceId: string;
+  readonly projectId: string;
   readonly trust: WorkspaceTrust;
   readonly memoryScopeCeiling: MemoryScope;
   readonly provider: ProviderDocument | null;
@@ -169,6 +172,8 @@ export interface ResolveConfigInput {
   readonly useCase?: unknown;
   /** Raw session config layer. */
   readonly session?: unknown;
+  /** Optional project id whose defaults overlay the workspace layer. */
+  readonly projectId?: string;
 }
 
 /** Closed envelope allowlist for `resolveConfig`. */
@@ -178,6 +183,7 @@ const RESOLVE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   'global',
   'useCase',
   'session',
+  'projectId',
 ]);
 
 const RESOLVE_ENVELOPE_KNOWN_PATHS: KnownPathTree = {
@@ -186,6 +192,7 @@ const RESOLVE_ENVELOPE_KNOWN_PATHS: KnownPathTree = {
   global: true,
   useCase: true,
   session: true,
+  projectId: true,
 };
 
 function hasOwn(record: NormalizedRecord, key: string): boolean {
@@ -285,6 +292,26 @@ function projectWorkspace(document: WorkspaceDocument): ProjectedLayer {
     memory: document.memory,
     tools: document.policy.tools ?? undefined,
     preprocessing: document.policy.preprocessing ?? undefined,
+  };
+}
+
+/**
+ * A project's optional defaults are an overlay inside the workspace layer on
+ * the same closed allowlist. They cannot carry provider records, URLs, LAN
+ * consent, credentials, trust or execution permission.
+ */
+function projectProjectDefaults(defaults: ProjectDefaults): ProjectedLayer {
+  return {
+    provider: defaults.provider,
+    model: defaults.model,
+    profile: defaults.profile,
+    thinking: defaults.thinking,
+    useCase: defaults.useCase,
+    fallbackModels: defaults.fallbackModels,
+    systemPrompt: defaults.systemPrompt,
+    memory: defaults.memory,
+    tools: defaults.tools,
+    preprocessing: defaults.preprocessing,
   };
 }
 
@@ -473,6 +500,52 @@ export function resolveConfig(
   }
   state = mergeLayer(state, workspaceLayer);
 
+  let activeProjectId = workspace.defaultProjectId;
+  if (hasOwn(envelope, 'projectId')) {
+    const rawProjectId = envelope['projectId'];
+    if (typeof rawProjectId !== 'string') {
+      return {
+        ok: false,
+        error: contractError('InvalidDocument', ['projectId'], 'shape'),
+      };
+    }
+    activeProjectId = rawProjectId;
+  }
+  const activeProject = workspace.projects.find((project) => project.id === activeProjectId);
+  if (activeProject === undefined) {
+    return {
+      ok: false,
+      error: contractError('UnknownProjectId', ['projectId'], 'missing-reference'),
+    };
+  }
+  if (activeProject.defaults !== undefined) {
+    const projectLayer = projectProjectDefaults(activeProject.defaults);
+    // A project default can narrow, never widen, the workspace's explicit
+    // provider reach. The workspace remains the permission ceiling even when
+    // the project references another declared provider in the catalog.
+    if (
+      workspace.provider !== undefined &&
+      workspace.provider !== null &&
+      projectLayer.provider !== undefined &&
+      projectLayer.provider !== null &&
+      projectLayer.provider !== workspace.provider
+    ) {
+      return {
+        ok: false,
+        error: contractError(
+          'ScopeCeilingExceeded',
+          ['workspace', 'project', 'provider'],
+          'ceiling',
+        ),
+      };
+    }
+    const projectError = validateLayer(projectLayer, ['workspace', 'project'], context);
+    if (projectError !== undefined) {
+      return { ok: false, error: projectError };
+    }
+    state = mergeLayer(state, projectLayer);
+  }
+
   if (hasOwn(envelope, 'useCase')) {
     const merged = mergeRawLayer(envelope['useCase'], ['useCase'], state, context);
     if (!merged.ok) {
@@ -585,8 +658,9 @@ export function resolveConfig(
   return {
     ok: true,
     value: {
-      schemaVersion: 1,
+      schemaVersion: PRODUCT_SCHEMA_VERSION,
       workspaceId: workspace.workspace_id,
+      projectId: activeProjectId,
       trust: workspace.trust,
       memoryScopeCeiling: workspace.memoryScope,
       provider: providerRecord,

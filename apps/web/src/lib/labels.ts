@@ -7,7 +7,12 @@
  * every user-visible string stays in one place and can move to the shared
  * catalog later without touching the screens.
  */
-import type { InputModality, MemoryScope, ProviderProtocol, ThinkingLevel } from '@pi-mobile/core';
+import type {
+  InputModality,
+  MemoryScope,
+  ProviderProtocol,
+  THINKING_LEVELS,
+} from '@pi-mobile/core';
 
 import { t, type MessageKey, type UseCaseId } from '@pi-mobile/core';
 
@@ -39,7 +44,7 @@ export const THINKING_LEVEL_LABELS = {
   low: 'Low',
   medium: 'Medium',
   high: 'High',
-} satisfies Record<ThinkingLevel, string>;
+} satisfies Record<(typeof THINKING_LEVELS)[number], string>;
 
 /** Technical protocol names shown next to a provider. */
 export const PROVIDER_PROTOCOL_LABELS = {

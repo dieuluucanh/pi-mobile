@@ -15,11 +15,28 @@
  *   unknown value is a hint to probe, never a fabricated default.
  */
 import {
+  capabilityEvidenceEntry,
   classifyEndpoint,
   createProvider,
-  isSecretRef,
+  createProviderCredentialStatusStore,
+  credentialStateForStatus,
+  detachProviderCredentials,
+  isThinkingToken,
+  isValidWireModelId,
+  mapWireIdToInternalId,
+  providerCheckKey,
+  providerCredentialGeneration,
+  providerCredentialRefs,
+  providerDestination,
+  providerDestinationKey,
+  providerLocation,
+  providerLocationKey,
   resolveConfig,
+  sameProviderDestination,
+  sameProviderLocation,
   updateProvider,
+  withProviderCredential,
+  type ChatCredentialState,
   type ConfigCatalog,
   type ContractResult,
   type EndpointClassification,
@@ -78,7 +95,7 @@ export const PROVIDER_SETTINGS_WORKSPACE_ID = '00000000-0000-4000-8000-000000000
 
 /** An empty catalog: the state before the first write. */
 export const EMPTY_CATALOG: ConfigCatalog = Object.freeze({
-  schemaVersion: 1 as const,
+  schemaVersion: 2 as const,
   providers: [],
   models: [],
 });
@@ -108,6 +125,8 @@ export interface ProviderFormValues {
   readonly baseUrl: string;
   readonly api: ProviderProtocol;
   readonly allowLanHttp: boolean;
+  /** Public (non-secret) headers; credential slots are preserved separately. */
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 export const EMPTY_PROVIDER_FORM: ProviderFormValues = Object.freeze({
@@ -123,6 +142,7 @@ export interface ModelFormValues {
   readonly name: string;
   readonly contextWindow: string;
   readonly maxOutputTokens: string;
+  readonly thinking: string;
   readonly input: readonly InputModality[];
 }
 
@@ -131,16 +151,38 @@ export const EMPTY_MODEL_FORM: ModelFormValues = Object.freeze({
   name: '',
   contextWindow: '',
   maxOutputTokens: '',
+  thinking: '',
   input: ['text'] as const,
 });
 
+const CREDENTIAL_HEADER_NAMES = new Set(['authorization', 'x-api-key']);
+
+/** Non-secret provider headers safe for an editable form value. */
+function publicProviderHeaders(
+  headers: ProviderDocument['headers'],
+): Readonly<Record<string, string>> | undefined {
+  if (headers === undefined) {
+    return undefined;
+  }
+  const result: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (CREDENTIAL_HEADER_NAMES.has(name.toLowerCase()) || typeof value !== 'string') {
+      continue;
+    }
+    result[name] = value;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 export function providerFormValues(provider: ProviderDocument): ProviderFormValues {
+  const headers = publicProviderHeaders(provider.headers);
   return {
     id: provider.id,
     name: provider.name,
     baseUrl: provider.baseUrl,
     api: provider.api,
     allowLanHttp: provider.allowLanHttp === true,
+    ...(headers === undefined ? {} : { headers }),
   };
 }
 
@@ -150,8 +192,39 @@ export function modelFormValues(model: ModelDocument): ModelFormValues {
     name: model.name ?? '',
     contextWindow: String(model.contextWindow),
     maxOutputTokens: String(model.maxOutputTokens),
+    thinking:
+      model.thinking === undefined
+        ? ''
+        : Object.entries(model.thinking)
+            .map(([key, value]) => `${key}=${value}`)
+            .join(', '),
     input: model.input,
   };
+}
+
+function parseThinkingMap(value: string): Record<string, string> | null {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return {};
+  }
+  const map: Record<string, string> = {};
+  for (const part of trimmed.split(/[\n,]+/u)) {
+    const entry = part.trim();
+    if (entry.length === 0) {
+      continue;
+    }
+    const separator = entry.indexOf('=');
+    if (separator <= 0) {
+      return null;
+    }
+    const key = entry.slice(0, separator).trim();
+    const native = entry.slice(separator + 1).trim();
+    if (!isThinkingToken(key) || native.length === 0 || native.length > 128) {
+      return null;
+    }
+    map[key] = native;
+  }
+  return map;
 }
 
 /**
@@ -173,13 +246,30 @@ export function buildProvider(
       baseUrl,
       api: values.api,
       allowLanHttp: values.allowLanHttp,
+      ...(values.headers === undefined ? {} : { headers: { ...values.headers } }),
     });
+  }
+  const mergedHeaders: Record<string, string> = {};
+  if (current.headers !== undefined) {
+    for (const [name, value] of Object.entries(current.headers)) {
+      if (CREDENTIAL_HEADER_NAMES.has(name.toLowerCase()) && typeof value === 'string') {
+        mergedHeaders[name] = value;
+      }
+    }
+  }
+  if (values.headers !== undefined) {
+    for (const [name, value] of Object.entries(values.headers)) {
+      if (!CREDENTIAL_HEADER_NAMES.has(name.toLowerCase())) {
+        mergedHeaders[name] = value;
+      }
+    }
   }
   return updateProvider(current, {
     name,
     baseUrl,
     api: values.api,
     allowLanHttp: values.allowLanHttp,
+    ...(Object.keys(mergedHeaders).length === 0 ? {} : { headers: mergedHeaders }),
   });
 }
 
@@ -203,21 +293,64 @@ function parsePositiveInteger(value: string): number | null {
 export function buildModel(
   providerId: string,
   values: ModelFormValues,
+  options: {
+    readonly existingIds?: readonly string[];
+    readonly protocol?: ProviderProtocol;
+    readonly endpoint?: string;
+  } = {},
 ): ContractResult<ModelDocument> {
   const contextWindow = parsePositiveInteger(values.contextWindow);
   const maxOutputTokens = parsePositiveInteger(values.maxOutputTokens);
   if (contextWindow === null || maxOutputTokens === null) {
     return { ok: false, error: { code: 'InvalidDocument', path: [], detail: 'shape' } };
   }
+  const wireId = values.id.trim();
+  if (!isValidWireModelId(wireId)) {
+    return { ok: false, error: { code: 'InvalidDocument', path: ['id'], detail: 'shape' } };
+  }
+  const internalId = mapWireIdToInternalId(wireId, options.existingIds ?? []);
+  if (internalId === null) {
+    return { ok: false, error: { code: 'InvalidDocument', path: ['id'], detail: 'shape' } };
+  }
   const name = values.name.trim();
   const input = values.input.length === 0 ? (['text'] as const) : values.input;
+  const thinkingMap = parseThinkingMap(values.thinking);
+  if (thinkingMap === null) {
+    return { ok: false, error: { code: 'InvalidDocument', path: ['thinking'], detail: 'shape' } };
+  }
+  const evidence =
+    options.protocol !== undefined && options.endpoint !== undefined
+      ? [
+          capabilityEvidenceEntry(
+            { protocol: options.protocol, endpoint: options.endpoint, model: wireId },
+            'contextWindow',
+            'user',
+            contextWindow,
+          ),
+          capabilityEvidenceEntry(
+            { protocol: options.protocol, endpoint: options.endpoint, model: wireId },
+            'maxOutputTokens',
+            'user',
+            maxOutputTokens,
+          ),
+          capabilityEvidenceEntry(
+            { protocol: options.protocol, endpoint: options.endpoint, model: wireId },
+            'input',
+            'user',
+            [...input],
+          ),
+        ]
+      : undefined;
   const model: ModelDocument = {
-    id: values.id.trim(),
+    id: internalId,
     provider: providerId,
     input: [...input],
     contextWindow,
     maxOutputTokens,
+    ...(Object.keys(thinkingMap).length === 0 ? {} : { thinking: thinkingMap }),
     source: 'user',
+    wireId,
+    ...(evidence === undefined ? {} : { capabilityEvidence: evidence }),
   };
   return {
     ok: true,
@@ -292,36 +425,11 @@ export function withoutModel(catalog: ConfigCatalog, model: ModelDocument): Conf
 
 /** Every declared credential reference of one provider, in slot order. */
 export function providerSecretRefs(provider: ProviderDocument): readonly SecretRef[] {
-  const candidates: unknown[] = [
-    provider.credentials?.apiKey,
-    provider.credentials?.api_key,
-    provider.headers?.authorization,
-    provider.headers?.['x-api-key'],
-    provider.options?.apikey,
-    provider.options?.api_key,
-  ];
-  const refs: SecretRef[] = [];
-  for (const candidate of candidates) {
-    if (isSecretRef(candidate) && !refs.includes(candidate)) {
-      refs.push(candidate);
-    }
-  }
-  return refs;
+  return providerCredentialRefs(provider);
 }
 
 export function providerHasSecret(provider: ProviderDocument): boolean {
   return providerSecretRefs(provider).length > 0;
-}
-
-function withClearedOptions(
-  provider: ProviderDocument,
-  options: NonNullable<ProviderDocument['options']>,
-): ProviderDocument {
-  if (Object.keys(options).length === 0) {
-    const { options: _options, ...rest } = provider;
-    return rest;
-  }
-  return { ...provider, options };
 }
 
 /**
@@ -332,37 +440,40 @@ function withClearedOptions(
  * effective key ambiguous.
  */
 export function withProviderSecret(provider: ProviderDocument, ref: SecretRef): ProviderDocument {
-  const headers = { ...(provider.headers ?? {}) };
-  const options = { ...(provider.options ?? {}) };
-  delete headers.authorization;
-  delete headers['x-api-key'];
-  delete options.apikey;
-  delete options.api_key;
-  const next: ProviderDocument = { ...provider, credentials: { apiKey: ref } };
-  if (Object.keys(headers).length === 0) {
-    const { headers: _headers, ...rest } = next;
-    return withClearedOptions(rest, options);
-  }
-  return withClearedOptions({ ...next, headers }, options);
+  return withProviderCredential(provider, ref);
 }
 
 /** Remove every credential reference from one provider. */
 export function withoutProviderSecret(provider: ProviderDocument): ProviderDocument {
-  const headers = { ...(provider.headers ?? {}) };
-  const options = { ...(provider.options ?? {}) };
-  delete headers.authorization;
-  delete headers['x-api-key'];
-  delete options.apikey;
-  delete options.api_key;
-  const { credentials: _credentials, ...rest } = provider;
-  let next: ProviderDocument = rest;
-  if (Object.keys(headers).length > 0) {
-    next = { ...next, headers };
-  }
-  if (Object.keys(options).length > 0) {
-    next = { ...next, options };
-  }
-  return next;
+  return detachProviderCredentials(provider);
+}
+
+/**
+ * Destination binding helpers shared with the provider form: canonical
+ * endpoint (including base path), protocol, provider id and credential
+ * generation are all part of the identity/check key.
+ */
+export {
+  detachProviderCredentials,
+  providerCheckKey,
+  providerCredentialGeneration,
+  providerCredentialRefs,
+  providerDestination,
+  providerDestinationKey,
+  providerLocation,
+  providerLocationKey,
+  sameProviderDestination,
+  sameProviderLocation,
+};
+
+/** Credential verification statuses shared between Providers and Chat. */
+export const providerCredentialStatus = createProviderCredentialStatusStore();
+
+/** Credential rule the chat readiness resolver consumes for one provider. */
+export function credentialProbeFor(provider: ProviderDocument): ChatCredentialState {
+  const location = providerLocationKey(provider);
+  const status = location.ok ? providerCredentialStatus.get(location.value) : 'unverified';
+  return credentialStateForStatus(providerHasSecret(provider), status);
 }
 
 /** Offline endpoint classification for the form's origin/warning display. */
@@ -381,11 +492,22 @@ export function resolveProviderSelection(
   providerId: string,
   modelId: string | null,
 ): ContractResult<ResolvedConfig> {
+  const projectId = '00000000-0000-4000-8000-000000000001';
   const workspace = {
-    schemaVersion: 1 as const,
+    schemaVersion: 2 as const,
     workspace_id: PROVIDER_SETTINGS_WORKSPACE_ID,
     name: 'Provider settings',
     provider: providerId,
+    projects: [
+      {
+        id: projectId,
+        name: 'My chats',
+        archived: false,
+        instructions: { agentsMd: null, notes: null },
+      },
+    ],
+    defaultProjectId: projectId,
+    lastActiveProjectId: projectId,
   };
   return resolveConfig({
     workspace:

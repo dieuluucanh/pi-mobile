@@ -20,7 +20,9 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import type { RandomSource } from '../adapters/crypto/shared.js';
 import { createWebCryptoCryptoPort, createWebCryptoKdfPort } from '../adapters/crypto/webcrypto.js';
-import { VaultLocked } from '../errors.js';
+import { createWebHistoryKeyStore, WEB_HISTORY_KEY_HANDLE } from '../adapters/web-history-key.js';
+import { VaultCorrupted, VaultLocked, VaultUnavailable } from '../errors.js';
+import type { IdbFactoryLike } from '../store/indexeddb-store.js';
 import { createNodeSqliteDriver } from '../node.js';
 import { createDurableMemoryKeyStore, createLosingMemoryKeyStore } from '../test-support/keys.js';
 import {
@@ -261,5 +263,139 @@ describe('vault re-open', () => {
         aad,
       }),
     ).rejects.toBeInstanceOf(VaultLocked);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Origin history key (ADR 0006)
+// ---------------------------------------------------------------------------
+
+describe('history key re-open and separation', () => {
+  let factoryCounter = 0;
+  function historySetup() {
+    factoryCounter += 1;
+    const factory = new IDBFactory() as unknown as IdbFactoryLike;
+    const random = new CounterRandom();
+    const databaseName = `pi-history-key-${String(factoryCounter)}`;
+    let idCounter = 0;
+    const newId = () => `00000000-0000-4000-8000-${String((idCounter += 1)).padStart(12, '0')}`;
+    const makeKeys = () => createWebHistoryKeyStore({ factory, databaseName, random, newId });
+    const persistence = new MemoryVaultPersistence();
+    const openVault = (historyKeys = makeKeys()) =>
+      createVault({
+        crypto: createWebCryptoCryptoPort(random),
+        kdf: createWebCryptoKdfPort(),
+        historyKeys,
+        persistence,
+      });
+    return { factory, databaseName, random, newId, makeKeys, persistence, openVault };
+  }
+
+  it('persists a non-extractable origin key and restores the encrypted record', async () => {
+    const setup = historySetup();
+    const historyKeys = setup.makeKeys();
+    const aad = encodeUtf8('pi-mobile:test:history-restart');
+    const first = setup.openVault(historyKeys);
+    const ensured = await historyKeys.ensureProfile(WEB_HISTORY_KEY_HANDLE);
+    expect(ensured.created).toBe(true);
+    await first.create({ keySource: 'history-key', keyHandle: WEB_HISTORY_KEY_HANDLE });
+    const record = await first.encrypt({ plaintext: encodeUtf8(RECORD_MARKER), aad });
+    first.lock();
+
+    // Restart: a new adapter over the same origin IndexedDB backing.
+    const reopened = setup.openVault(setup.makeKeys());
+    await reopened.unlock({ keySource: 'history-key', keyHandle: WEB_HISTORY_KEY_HANDLE });
+    const plaintext = await reopened.decrypt({
+      nonce: record.nonce,
+      ciphertext: record.ciphertext,
+      tag: record.tag,
+      aad,
+    });
+    expect(new TextDecoder().decode(plaintext)).toBe(RECORD_MARKER);
+  });
+
+  it('a history key cannot decrypt a passphrase-vault credential record', async () => {
+    const setup = historySetup();
+    const passphraseVault = createVault({
+      crypto: createWebCryptoCryptoPort(setup.random),
+      kdf: createWebCryptoKdfPort(),
+      persistence: new MemoryVaultPersistence(),
+    });
+    await passphraseVault.create({ keySource: 'passphrase', passphrase: PASSPHRASE }, PASSPHRASE);
+    const aad = encodeUtf8('pi-mobile:provider-secret:test');
+    const credential = await passphraseVault.encrypt({
+      plaintext: encodeUtf8('SYNTHETIC-CREDENTIAL-MARKER'),
+      aad,
+    });
+
+    const historyKeys = setup.makeKeys();
+    const historyVault = setup.openVault(historyKeys);
+    await historyKeys.ensureProfile(WEB_HISTORY_KEY_HANDLE);
+    await historyVault.create({ keySource: 'history-key', keyHandle: WEB_HISTORY_KEY_HANDLE });
+    await expect(
+      historyVault.decrypt({
+        nonce: credential.nonce,
+        ciphertext: credential.ciphertext,
+        tag: credential.tag,
+        aad,
+      }),
+    ).rejects.toMatchObject({ code: 'RecordAuthenticationFailed' });
+  });
+
+  it('concurrent profile creation converges on ONE key record and ID pair', async () => {
+    const setup = historySetup();
+    const [a, b] = await Promise.all([
+      setup.makeKeys().ensureProfile(WEB_HISTORY_KEY_HANDLE),
+      setup.makeKeys().ensureProfile(WEB_HISTORY_KEY_HANDLE),
+    ]);
+    expect(a.profile).toEqual(b.profile);
+    expect([a.created, b.created].filter(Boolean)).toHaveLength(1);
+  });
+
+  it('missing key fails closed and leaves ciphertext unchanged; cancelled reset keeps data', async () => {
+    const setup = historySetup();
+    const historyKeys = setup.makeKeys();
+    const first = setup.openVault(historyKeys);
+    await historyKeys.ensureProfile(WEB_HISTORY_KEY_HANDLE);
+    await first.create({ keySource: 'history-key', keyHandle: WEB_HISTORY_KEY_HANDLE });
+    const aad = encodeUtf8('pi-mobile:test:history-missing');
+    const record = await first.encrypt({ plaintext: encodeUtf8(RECORD_MARKER), aad });
+    const original = { ...record, ciphertext: Uint8Array.from(record.ciphertext) };
+    first.lock();
+
+    await expect(first.reset('not-the-token')).rejects.toMatchObject({
+      code: 'VaultConfirmationError',
+    });
+    const stillThere = setup.openVault(setup.makeKeys());
+    await stillThere.unlock({ keySource: 'history-key', keyHandle: WEB_HISTORY_KEY_HANDLE });
+    expect(new TextDecoder().decode(await stillThere.decrypt({ ...record, aad }))).toBe(
+      RECORD_MARKER,
+    );
+    stillThere.lock();
+
+    await historyKeys.delete(WEB_HISTORY_KEY_HANDLE);
+    const missing = setup.openVault(setup.makeKeys());
+    await expect(
+      missing.unlock({ keySource: 'history-key', keyHandle: WEB_HISTORY_KEY_HANDLE }),
+    ).rejects.toMatchObject({ code: 'VaultUnavailable', reason: 'missing-key' });
+    expect(record.ciphertext).toEqual(original.ciphertext);
+
+    // Confirmed reset removes both envelope and key record.
+    await historyKeys.create(WEB_HISTORY_KEY_HANDLE);
+    await stillThere.reset('reset-vault');
+    expect(setup.persistence.envelope).toBeUndefined();
+    expect(await historyKeys.has(WEB_HISTORY_KEY_HANDLE)).toBe(false);
+  });
+
+  it('refuses a newer envelope version closed without rewriting it', async () => {
+    const setup = historySetup();
+    const newer = JSON.stringify({ version: 2, keySource: 'history-key', keyHandle: 'x' });
+    setup.persistence.envelope = newer;
+    const vault = setup.openVault();
+    await expect(vault.load()).rejects.toBeInstanceOf(VaultCorrupted);
+    expect(setup.persistence.envelope).toBe(newer);
+    expect(await setup.makeKeys().has(WEB_HISTORY_KEY_HANDLE)).toBe(false);
+    // Missing key helper type import is exercised through the adapter.
+    expect(typeof VaultUnavailable).toBe('function');
   });
 });

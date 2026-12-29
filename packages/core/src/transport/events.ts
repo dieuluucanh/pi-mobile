@@ -7,6 +7,7 @@
  * into the normalized stream.
  */
 
+import type { WebSearchSourceAnnotation, WebSearchStreamStatus } from '../skills/types.js';
 import type { TransportError } from './errors.js';
 
 export const STREAM_EVENT_TYPES = [
@@ -14,6 +15,9 @@ export const STREAM_EVENT_TYPES = [
   'text-delta',
   'thinking-delta',
   'usage',
+  'search-call',
+  'search-status',
+  'source-annotation',
   'stop',
   'error',
 ] as const;
@@ -64,6 +68,23 @@ export interface StreamUsageEvent {
   readonly usage: StreamUsage;
 }
 
+/** One distinct provider search/tool call was observed (opaque; no query or args). */
+export interface StreamSearchCallEvent {
+  readonly type: 'search-call';
+}
+
+/** Truthful provider-hosted search status; emitted only when search ran/was requested. */
+export interface StreamSearchStatusEvent {
+  readonly type: 'search-status';
+  readonly status: WebSearchStreamStatus;
+}
+
+/** One validated citation bound to returned assistant text. */
+export interface StreamSourceAnnotationEvent {
+  readonly type: 'source-annotation';
+  readonly annotation: WebSearchSourceAnnotation;
+}
+
 /** The stream ended. Exactly one terminal event is emitted per stream. */
 export interface StreamStopEvent {
   readonly type: 'stop';
@@ -81,6 +102,9 @@ export type StreamEvent =
   | StreamTextDeltaEvent
   | StreamThinkingDeltaEvent
   | StreamUsageEvent
+  | StreamSearchCallEvent
+  | StreamSearchStatusEvent
+  | StreamSourceAnnotationEvent
   | StreamStopEvent
   | StreamErrorEvent;
 

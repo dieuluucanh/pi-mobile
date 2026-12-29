@@ -24,6 +24,7 @@ import {
 import {
   createProtocolBinding,
   createProviderCheckTransport,
+  createProviderListingTransport,
   createProviderMetadataTransport,
   createWebConnectionDriver,
   createWebPeerVerifier,
@@ -33,6 +34,7 @@ import {
   type PeerVerifier,
   type ProviderCheckTransport,
   type ProviderMetadataTransport,
+  type ProviderModelListingTransport,
   type TimerPort,
 } from '@pi-mobile/storage/web';
 
@@ -45,6 +47,8 @@ export interface WebTransport {
   readonly check: ProviderCheckTransport;
   /** One bounded metadata Probe request, only after a successful Test. */
   readonly metadata: ProviderMetadataTransport;
+  /** One explicit user-initiated bounded List models sequence. */
+  readonly list: ProviderModelListingTransport;
   /** One bounded streaming chat turn, never retried here. */
   streamChat(input: ChatStreamTurnInput): Promise<void>;
   /**
@@ -91,6 +95,7 @@ export function createWebTransport(): WebTransport {
     timers,
     check: createProviderCheckTransport(runtime),
     metadata: createProviderMetadataTransport(runtime),
+    list: createProviderListingTransport(runtime),
     async streamChat(input: ChatStreamTurnInput): Promise<void> {
       const prepared = await prepareChatStream(input);
       if (!prepared.ok) {
@@ -115,8 +120,8 @@ export function createWebTransport(): WebTransport {
           driver,
           verifier,
           timers,
-          timeouts: CHAT_TRANSPORT_TIMEOUTS,
-          limits: CHAT_TRANSPORT_LIMITS,
+          timeouts: prepared.plan.timeouts ?? CHAT_TRANSPORT_TIMEOUTS,
+          limits: prepared.plan.limits ?? CHAT_TRANSPORT_LIMITS,
         },
       );
     },

@@ -18,7 +18,6 @@ import {
   t,
   type MemoryScope,
   type MessageKey,
-  type ThinkingLevel,
   type WorkspaceFormValues,
 } from '@pi-mobile/core';
 
@@ -48,7 +47,7 @@ const THINKING_LEVEL_LABELS = {
   low: 'Low',
   medium: 'Medium',
   high: 'High',
-} satisfies Record<ThinkingLevel, string>;
+} satisfies Record<(typeof THINKING_LEVELS)[number], string>;
 
 export interface WorkspaceFormProps {
   readonly heading: string;

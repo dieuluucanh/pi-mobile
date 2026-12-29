@@ -23,6 +23,8 @@ export interface SessionListProps {
   readonly workspaceId: string;
   readonly repository: Pick<SessionRepository, 'listSessionsPage'>;
   readonly activeSessionId: string | null;
+  /** Show only chats that belong to this project, if provided. */
+  readonly projectId?: string;
   /** Bump to reload the first page after a mutation. */
   readonly refreshToken: number;
   readonly onSelect: (sessionId: string) => void;
@@ -32,6 +34,7 @@ export function SessionList({
   workspaceId,
   repository,
   activeSessionId,
+  projectId,
   refreshToken,
   onSelect,
 }: SessionListProps) {
@@ -57,7 +60,11 @@ export function SessionList({
     setHasMore(false);
     setScrollTop(0);
     repository
-      .listSessionsPage(workspaceId, { offset: 0, limit: SESSION_PAGE_SIZE })
+      .listSessionsPage(workspaceId, {
+        offset: 0,
+        limit: SESSION_PAGE_SIZE,
+        ...(projectId === undefined ? {} : { projectId }),
+      })
       .then((page) => {
         if (cancelled || generation.current !== current) {
           return;
@@ -79,7 +86,7 @@ export function SessionList({
     return () => {
       cancelled = true;
     };
-  }, [repository, workspaceId, refreshToken]);
+  }, [repository, workspaceId, projectId, refreshToken]);
 
   const windowRange = computeVisibleWindow({
     total: entries.length,
@@ -100,7 +107,11 @@ export function SessionList({
     loadingMore.current = true;
     const offset = entries.length;
     repository
-      .listSessionsPage(workspaceId, { offset, limit: SESSION_PAGE_SIZE })
+      .listSessionsPage(workspaceId, {
+        offset,
+        limit: SESSION_PAGE_SIZE,
+        ...(projectId === undefined ? {} : { projectId }),
+      })
       .then((page) => {
         setEntries((current) =>
           current.length === offset ? [...current, ...page.items] : current,
@@ -114,7 +125,7 @@ export function SessionList({
       .finally(() => {
         loadingMore.current = false;
       });
-  }, [lastVisible, hasMore, entries.length, repository, workspaceId]);
+  }, [lastVisible, hasMore, entries.length, repository, workspaceId, projectId]);
 
   return (
     <View style={styles.stack}>

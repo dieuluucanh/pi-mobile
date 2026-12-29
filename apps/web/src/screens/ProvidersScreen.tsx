@@ -14,15 +14,37 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   CONFIG_EXPORT_FILENAME,
+  PROVIDER_SETUP_OPTIONS,
+  PROVIDER_SETUP_STEPS,
+  buildProviderSetup,
+  buildProviderSetupDisclosure,
+  buildSetupModel,
+  cleanupProviderSecretsAfterCommit,
+  isCredentialFailureError,
   isProbeRequiresTest,
+  listProviderModels,
+  matchedSetupOption,
+  mergeModelListCandidates,
   probeProvider,
+  providerListErrorKey,
+  providerCheckKey,
+  providerEndpointHintKey,
+  providerLocationKey,
+  providerOptionKindKey,
+  providerRouteMessageKey,
+  providerSetupOption,
+  sameProviderLocation,
+  saveProviderWithCredential,
   t,
   testProvider,
+  validateProviderSetupEndpoint,
   type ConfigCatalog,
   type MessageKey,
   type ProviderDocument,
+  type ProviderModelListCandidate,
+  type ProviderPreset,
   type ProviderProtocol,
-  type SecretRef,
+  type ProviderSetupDisclosure,
 } from '@pi-mobile/core';
 import { createConfigExportService } from '@pi-mobile/storage';
 
@@ -43,13 +65,13 @@ import {
   modelFormValues,
   modelsOf,
   providerById,
+  providerCredentialStatus,
   providerFormValues,
   providerHasSecret,
   providerSecretRefs,
   resolveProviderSelection,
   withModel,
   withProvider,
-  withProviderSecret,
   withoutModel,
   withoutProvider,
   withoutProviderSecret,
@@ -79,8 +101,47 @@ interface CheckDisplay {
   readonly updatedModels: readonly string[];
 }
 
-function selectionKey(providerId: string | null, modelId: string | null, baseUrl: string): string {
-  return `${providerId ?? ''}|${modelId ?? ''}|${baseUrl}`;
+function ProviderDisclosurePanel({
+  id,
+  disclosure,
+}: {
+  readonly id: string;
+  readonly disclosure: ProviderSetupDisclosure;
+}) {
+  return (
+    <section id={id} className="stack" aria-labelledby={`${id}-title`}>
+      <h4 id={`${id}-title`} className="panel-title">
+        {t('providers.disclosureTitle')}
+      </h4>
+      <p className="small" data-disclosure="base-url">
+        {t('providers.disclosureBaseUrl')}:{' '}
+        {disclosure.baseUrl.length > 0 ? disclosure.baseUrl : '-'}
+      </p>
+      <p className="small" data-disclosure="destination">
+        {t('providers.disclosureDestination')}: {disclosure.destination ?? '-'}
+      </p>
+      <p className="small" data-disclosure="masked-key">
+        {t('providers.disclosureMaskedKey')}: {t(disclosure.maskedKeyKey)}
+      </p>
+      <p className="small" data-disclosure="key-lifetime">
+        {t('providers.disclosureKeyLifetime')}: {t(disclosure.keyLifetimeKey)}
+      </p>
+      <p className="small" data-disclosure="test-cost">
+        {t('providers.disclosureTestCost')}: {t(disclosure.testCostKey)}
+      </p>
+      <p className="small" data-disclosure="next-action">
+        {t('providers.disclosureNextAction')}: {t(disclosure.nextActionKey)}
+      </p>
+      {disclosure.routeKey === null ? null : (
+        <p className="notice" data-disclosure="route">
+          {t(disclosure.routeKey)}
+        </p>
+      )}
+      {disclosure.endpointChangedFromPreset ? (
+        <p className="alert">{t('providers.paidEndpointHint')}</p>
+      ) : null}
+    </section>
+  );
 }
 
 function checkSummary(display: CheckDisplay): string {
@@ -97,6 +158,34 @@ function checkSummary(display: CheckDisplay): string {
   }
   return parts.join(' · ');
 }
+
+interface ModelListDisplay {
+  readonly status: 'idle' | 'loading' | 'done' | 'error';
+  readonly destinationKey: string | null;
+  readonly models: readonly ProviderModelListCandidate[];
+  readonly truncated: boolean;
+  readonly errorKey: MessageKey | null;
+  readonly reportedModels: number;
+  readonly duplicatesRemoved: number;
+  readonly invalidEntries: number;
+  readonly origin: string | null;
+  readonly latencyMs: number;
+  readonly pages: number;
+}
+
+const EMPTY_MODEL_LIST: ModelListDisplay = Object.freeze({
+  status: 'idle',
+  destinationKey: null,
+  models: [],
+  truncated: false,
+  errorKey: null,
+  reportedModels: 0,
+  duplicatesRemoved: 0,
+  invalidEntries: 0,
+  origin: null,
+  latencyMs: 0,
+  pages: 0,
+});
 
 export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
   const [catalog, setCatalog] = useState<ConfigCatalog>(EMPTY_CATALOG);
@@ -117,14 +206,23 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
 
   const [secret, setSecret] = useState('');
   const [secretMode, setSecretMode] = useState<SecretMode>('session');
+  const [setupOptionId, setSetupOptionId] = useState<string | null>(null);
+  const [setupModelId, setSetupModelId] = useState('');
+  const [setupModelName, setSetupModelName] = useState('');
 
   const [running, setRunning] = useState<RunningCheck | null>(null);
   const [testDisplay, setTestDisplay] = useState<CheckDisplay | null>(null);
   const [probeDisplay, setProbeDisplay] = useState<CheckDisplay | null>(null);
   const [testPassedKey, setTestPassedKey] = useState<string | null>(null);
+  const [modelList, setModelList] = useState<ModelListDisplay>(EMPTY_MODEL_LIST);
   const [exportedText, setExportedText] = useState<string | null>(null);
   const [exportErrorKey, setExportErrorKey] = useState<MessageKey | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const checkEpochRef = useRef(0);
+  const currentCheckKeyRef = useRef<string | null>(null);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listEpochRef = useRef(0);
+  const currentListingKeyRef = useRef<string | null>(null);
 
   const reload = useCallback(async (): Promise<void> => {
     const stored = await storage.store.providerCatalog.get();
@@ -174,13 +272,46 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
           allowLanHttp: providerForm.allowLanHttp,
         });
   const savedEndpoint = selectedProvider === null ? null : endpointFor(selectedProvider);
-  const currentSelectionKey = selectionKey(
-    selectedProvider?.id ?? null,
-    selectedModel?.id ?? null,
-    selectedProvider?.baseUrl ?? '',
-  );
+  const formLocationMatchesSaved =
+    selectedProvider !== null &&
+    providerForm.baseUrl.trim().length > 0 &&
+    sameProviderLocation(selectedProvider, {
+      ...selectedProvider,
+      name: providerForm.name.trim().length > 0 ? providerForm.name.trim() : selectedProvider.name,
+      baseUrl: providerForm.baseUrl.trim(),
+      api: providerForm.api,
+      allowLanHttp: providerForm.allowLanHttp,
+    });
+  const checkKeyResult =
+    selectedProvider === null ? null : providerCheckKey(selectedProvider, selectedModel);
+  const currentSelectionKey =
+    checkKeyResult !== null && checkKeyResult.ok ? checkKeyResult.value : null;
+  currentCheckKeyRef.current = currentSelectionKey;
+  const setupPreviewResult =
+    providerEditing !== null || setupOptionId === null
+      ? null
+      : buildProviderSetup({
+          optionId: setupOptionId,
+          ...(providerForm.name.trim().length === 0 ? {} : { name: providerForm.name }),
+          baseUrl: providerForm.baseUrl,
+          protocol: providerForm.api,
+          allowLanHttp: providerForm.allowLanHttp,
+          ...(providerForm.headers === undefined ? {} : { headers: providerForm.headers }),
+          existingProviderIds: catalog.providers.map((provider) => provider.id),
+        });
+  const setupPreviewProvider =
+    setupPreviewResult !== null && setupPreviewResult.ok ? setupPreviewResult.provider : null;
+  const setupListingKeyResult =
+    setupPreviewProvider === null ? null : providerCheckKey(setupPreviewProvider, null);
+  const currentListingKey =
+    setupListingKeyResult !== null && setupListingKeyResult.ok ? setupListingKeyResult.value : null;
+  currentListingKeyRef.current = currentListingKey;
   const probeAllowed =
-    testPassedKey !== null && testPassedKey === currentSelectionKey && running === null;
+    formLocationMatchesSaved &&
+    testPassedKey !== null &&
+    currentSelectionKey !== null &&
+    testPassedKey === currentSelectionKey &&
+    running === null;
 
   async function run(action: () => Promise<void>): Promise<void> {
     setBusy(true);
@@ -195,21 +326,174 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
     }
   }
 
-  async function saveCatalog(next: ConfigCatalog): Promise<void> {
+  async function saveCatalog(next: ConfigCatalog) {
     const stored = await storage.store.providerCatalog.put(next, revision);
     setCatalog(stored.catalog);
     setRevision(stored.revision);
+    return stored;
   }
 
   function resetChecks(): void {
-    abortRef.current?.abort();
+    checkEpochRef.current += 1;
+    const controller = abortRef.current;
+    abortRef.current = null;
+    controller?.abort();
     setTestDisplay(null);
     setProbeDisplay(null);
     setTestPassedKey(null);
+    setRunning(null);
+  }
+
+  function resetModelList(): void {
+    listEpochRef.current += 1;
+    const controller = listAbortRef.current;
+    listAbortRef.current = null;
+    controller?.abort();
+    setModelList(EMPTY_MODEL_LIST);
+  }
+
+  function cancelModelListing(): void {
+    listEpochRef.current += 1;
+    const controller = listAbortRef.current;
+    listAbortRef.current = null;
+    controller?.abort();
+    setModelList((previous) =>
+      previous.status === 'loading'
+        ? {
+            ...previous,
+            status: previous.models.length > 0 ? 'done' : 'idle',
+            errorKey: 'providers.listCancelled',
+            truncated: false,
+          }
+        : previous,
+    );
+  }
+
+  async function handleListModels(): Promise<void> {
+    if (setupOptionId === null) {
+      setErrorKey('providers.chooseRequired');
+      return;
+    }
+    const endpointCheck = validateProviderSetupEndpoint({
+      optionId: setupOptionId,
+      baseUrl: providerForm.baseUrl,
+      allowLanHttp: providerForm.allowLanHttp,
+    });
+    if (!endpointCheck.ok) {
+      setErrorKey(endpointCheck.errorKey);
+      return;
+    }
+    if (secret.trim().length === 0) {
+      setErrorKey('providers.secretRequired');
+      return;
+    }
+    const built = setupPreviewProvider;
+    if (built === null) {
+      setErrorKey('providers.endpointInvalid');
+      return;
+    }
+    const listingKey = providerCheckKey(built, null);
+    if (!listingKey.ok) {
+      setErrorKey('providers.endpointInvalid');
+      return;
+    }
+    const capturedKey = listingKey.value;
+    const destinationKey = providerLocationKey(built);
+    const destination = destinationKey.ok ? destinationKey.value : null;
+    const epoch = (listEpochRef.current += 1);
+    const previousController = listAbortRef.current;
+    previousController?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    setModelList((previous) => ({
+      ...previous,
+      status: 'loading',
+      destinationKey: destination,
+      errorKey: null,
+      truncated: false,
+      models: previous.destinationKey === destination ? previous.models : [],
+    }));
+    setErrorKey(null);
+    setStatusKey(null);
+    const isCurrent = (): boolean =>
+      epoch === listEpochRef.current &&
+      !controller.signal.aborted &&
+      currentListingKeyRef.current === capturedKey;
+    try {
+      const bytes = new TextEncoder().encode(secret.trim());
+      let result;
+      try {
+        result = await listProviderModels({
+          provider: built,
+          ephemeralSecret: bytes,
+          listing: storage.transport.list,
+          signal: controller.signal,
+          now: () => Date.now(),
+          expectedCheckKey: capturedKey,
+          isCurrent,
+          existingModels: modelsOf(catalog, built.id),
+        });
+      } finally {
+        bytes.fill(0);
+      }
+      if (!isCurrent()) {
+        return;
+      }
+      if (result.ok) {
+        setModelList((previous) => {
+          const prior = previous.destinationKey === destination ? previous.models : [];
+          return {
+            status: 'done',
+            destinationKey: destination,
+            models: [...mergeModelListCandidates(prior, result.models)],
+            truncated: result.truncated,
+            errorKey: null,
+            reportedModels: result.reportedModels,
+            duplicatesRemoved: result.duplicatesRemoved,
+            invalidEntries: result.invalidEntries,
+            origin: result.origin,
+            latencyMs: result.latencyMs,
+            pages: result.pages,
+          };
+        });
+        setStatusKey('providers.listLoaded');
+      } else {
+        const cancelled = result.error.code === 'Aborted' || result.error.code === 'StaleResult';
+        setModelList((previous) => ({
+          ...previous,
+          status: cancelled ? (previous.models.length > 0 ? 'done' : 'idle') : 'error',
+          errorKey: providerListErrorKey(result.error),
+          truncated: false,
+          origin: result.origin,
+          latencyMs: result.latencyMs,
+          models: previous.destinationKey === destination ? previous.models : [],
+        }));
+      }
+    } catch {
+      if (isCurrent()) {
+        setModelList((previous) => ({
+          ...previous,
+          status: 'error',
+          errorKey: 'providers.listFailed',
+        }));
+      }
+    } finally {
+      if (epoch === listEpochRef.current) {
+        if (listAbortRef.current === controller) {
+          listAbortRef.current = null;
+        }
+        setModelList((previous) =>
+          previous.status === 'loading'
+            ? { ...previous, status: previous.models.length > 0 ? 'done' : 'idle' }
+            : previous,
+        );
+      }
+    }
   }
 
   function selectProvider(provider: ProviderDocument | null): void {
     resetChecks();
+    resetModelList();
     setSelectedProviderId(provider?.id ?? null);
     setProviderEditing(provider);
     setProviderForm(provider === null ? EMPTY_PROVIDER_FORM : providerFormValues(provider));
@@ -218,6 +502,33 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
     setConfirmingProviderDelete(false);
     setConfirmingModelDelete(false);
     setSecret('');
+    setSetupOptionId(null);
+    setSetupModelId('');
+    setSetupModelName('');
+  }
+
+  function chooseSetupOption(option: ProviderPreset): void {
+    setSetupOptionId(option.optionId);
+    setSecret('');
+    setSetupModelId('');
+    setSetupModelName('');
+    resetChecks();
+    resetModelList();
+    setProviderForm({
+      id: '',
+      name: option.safeName,
+      baseUrl: option.baseUrl,
+      api: option.protocol,
+      allowLanHttp: false,
+      ...(option.defaultHeaders === undefined ? {} : { headers: option.defaultHeaders }),
+    });
+  }
+
+  function clearProviderStatus(provider: ProviderDocument): void {
+    const location = providerLocationKey(provider);
+    if (location.ok) {
+      providerCredentialStatus.clear(location.value);
+    }
   }
 
   function patchProvider(values: Partial<ProviderFormValues>): void {
@@ -229,10 +540,34 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
   }
 
   function handleEndpointChange(value: string): void {
-    // Consent belongs to one endpoint: editing the URL always clears it, and
-    // the core update rule enforces the same decision on save.
+    const reference =
+      providerEditing ??
+      ({
+        id: providerForm.id.trim().length > 0 ? providerForm.id.trim() : 'preview',
+        name: providerForm.name.trim().length > 0 ? providerForm.name.trim() : 'preview',
+        baseUrl: providerForm.baseUrl.trim(),
+        api: providerForm.api,
+        allowLanHttp: providerForm.allowLanHttp,
+      } satisfies ProviderDocument);
+    const candidate: ProviderDocument = { ...reference, baseUrl: value.trim() };
+    // Equivalent spellings of the same canonical destination may reuse
+    // consent and check state; anything else is a new destination.
+    if (sameProviderLocation(reference, candidate)) {
+      patchProvider({ baseUrl: value });
+      return;
+    }
     patchProvider({ baseUrl: value, allowLanHttp: false });
     resetChecks();
+    resetModelList();
+  }
+
+  function handleProtocolChange(nextApi: ProviderProtocol): void {
+    if (nextApi === providerForm.api) {
+      return;
+    }
+    patchProvider({ api: nextApi, allowLanHttp: false });
+    resetChecks();
+    resetModelList();
   }
 
   function validateProviderForm(): boolean {
@@ -263,40 +598,45 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
     }
     const provider = built.value;
     await run(async () => {
-      let issued: SecretRef | null = null;
-      let nextProvider = provider;
-      const previousRefs = providerEditing === null ? [] : providerSecretRefs(providerEditing);
+      const creating = providerEditing === null;
       const secretText = secret.trim();
-      if (secretText.length > 0) {
-        const bytes = new TextEncoder().encode(secretText);
-        try {
-          issued =
-            secretMode === 'session'
-              ? await storage.secretSources.issueSession(bytes)
-              : await storage.secretSources.issuePersistent(bytes);
-        } finally {
-          bytes.fill(0);
-        }
-        nextProvider = withProviderSecret(provider, issued);
-      }
+      const bytes = secretText.length > 0 ? new TextEncoder().encode(secretText) : null;
       try {
-        await saveCatalog(withProvider(catalog, nextProvider));
-      } catch (error) {
-        if (issued !== null) {
-          await storage.secretSources.revoke(issued);
+        const result = await saveProviderWithCredential({
+          catalog,
+          expectedRevision: revision,
+          currentProvider: providerEditing,
+          nextProvider: provider,
+          secret: bytes === null ? null : { bytes, mode: secretMode },
+          store: storage.store.providerCatalog,
+          secrets: storage.secretSources,
+        });
+        if (!result.ok) {
+          setErrorKey(
+            result.recovery.status === 'failed'
+              ? result.recovery.messageKey
+              : errorMessageKey(result.error),
+          );
+          return;
         }
-        throw error;
+        setCatalog(result.catalog);
+        setRevision(result.revision);
+        setProviderEditing(result.provider);
+        setSelectedProviderId(result.provider.id);
+        setProviderForm(providerFormValues(result.provider));
+        setSecret('');
+        clearProviderStatus(result.provider);
+        resetChecks();
+        setStatusKey('providers.saved');
+        if (result.recovery.status === 'failed') {
+          setErrorKey(result.recovery.messageKey);
+        }
+        if (creating) {
+          setSelectedProviderId(result.provider.id);
+        }
+      } finally {
+        bytes?.fill(0);
       }
-      const kept = new Set(providerSecretRefs(nextProvider));
-      const replaced = previousRefs.filter((ref) => !kept.has(ref));
-      if (replaced.length > 0) {
-        await storage.secretSources.revokeProvider(replaced);
-      }
-      setProviderEditing(nextProvider);
-      setSelectedProviderId(nextProvider.id);
-      setProviderForm(providerFormValues(nextProvider));
-      setSecret('');
-      setStatusKey('providers.saved');
     });
   }
 
@@ -306,13 +646,19 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
     }
     const refs = providerSecretRefs(providerEditing);
     const providerId = providerEditing.id;
+    const removed = providerEditing;
     await run(async () => {
-      await saveCatalog(withoutProvider(catalog, providerId));
-      if (refs.length > 0) {
-        await storage.secretSources.revokeProvider(refs);
-      }
+      const stored = await saveCatalog(withoutProvider(catalog, providerId));
+      const recovery =
+        refs.length > 0
+          ? await cleanupProviderSecretsAfterCommit(stored.catalog, refs, storage.secretSources)
+          : ({ status: 'clean' } as const);
+      clearProviderStatus(removed);
       selectProvider(null);
       setStatusKey('providers.deleted');
+      if (recovery.status === 'failed') {
+        setErrorKey(recovery.messageKey);
+      }
     });
   }
 
@@ -323,13 +669,131 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
     const refs = providerSecretRefs(providerEditing);
     const next = withoutProviderSecret(providerEditing);
     await run(async () => {
-      await saveCatalog(withProvider(catalog, next));
-      if (refs.length > 0) {
-        await storage.secretSources.revokeProvider(refs);
-      }
+      const stored = await saveCatalog(withProvider(catalog, next));
+      const recovery =
+        refs.length > 0
+          ? await cleanupProviderSecretsAfterCommit(stored.catalog, refs, storage.secretSources)
+          : ({ status: 'clean' } as const);
       setProviderEditing(next);
       setProviderForm(providerFormValues(next));
+      clearProviderStatus(next);
       setStatusKey('providers.saved');
+      if (recovery.status === 'failed') {
+        setErrorKey(recovery.messageKey);
+      }
+    });
+  }
+
+  async function handleSetupConnect(): Promise<void> {
+    if (setupOptionId === null) {
+      setErrorKey('providers.chooseRequired');
+      return;
+    }
+    const endpointCheck = validateProviderSetupEndpoint({
+      optionId: setupOptionId,
+      baseUrl: providerForm.baseUrl,
+      allowLanHttp: providerForm.allowLanHttp,
+    });
+    if (!endpointCheck.ok) {
+      setErrorKey(endpointCheck.errorKey);
+      return;
+    }
+    if (secret.trim().length === 0) {
+      setErrorKey('providers.secretRequired');
+      return;
+    }
+    const built = buildProviderSetup({
+      optionId: setupOptionId,
+      name: providerForm.name,
+      baseUrl: providerForm.baseUrl,
+      protocol: providerForm.api,
+      allowLanHttp: providerForm.allowLanHttp,
+      ...(providerForm.headers === undefined ? {} : { headers: providerForm.headers }),
+      existingProviderIds: catalog.providers.map((provider) => provider.id),
+    });
+    if (!built.ok) {
+      setErrorKey(built.errorKey);
+      return;
+    }
+    const selectedWireId = setupModelId.trim();
+    const listed = modelList.models.find((candidate) => candidate.wireId === selectedWireId);
+    const builtModel =
+      listed === undefined
+        ? buildSetupModel(built.provider.id, {
+            modelId: setupModelId,
+            ...(setupModelName.trim().length === 0 ? {} : { name: setupModelName }),
+            protocol: built.provider.api,
+            endpoint: built.provider.baseUrl,
+            existingIds: modelsOf(catalog, built.provider.id).map((model) => model.id),
+          })
+        : (() => {
+            const rest = { ...listed.model };
+            delete rest.name;
+            const trimmedName = setupModelName.trim();
+            return {
+              ok: true as const,
+              model: {
+                ...rest,
+                provider: built.provider.id,
+                ...(trimmedName.length === 0 ? {} : { name: trimmedName }),
+              },
+            };
+          })();
+    if (!builtModel.ok) {
+      setErrorKey(builtModel.errorKey);
+      return;
+    }
+    await run(async () => {
+      const bytes = new TextEncoder().encode(secret.trim());
+      try {
+        const result = await saveProviderWithCredential({
+          catalog,
+          expectedRevision: revision,
+          currentProvider: null,
+          nextProvider: built.provider,
+          secret: { bytes, mode: secretMode },
+          store: storage.store.providerCatalog,
+          secrets: storage.secretSources,
+        });
+        if (!result.ok) {
+          setErrorKey(
+            result.recovery.status === 'failed'
+              ? result.recovery.messageKey
+              : errorMessageKey(result.error),
+          );
+          return;
+        }
+        try {
+          const stored = await storage.store.providerCatalog.put(
+            withModel(result.catalog, builtModel.model),
+            result.revision,
+          );
+          setCatalog(stored.catalog);
+          setRevision(stored.revision);
+        } catch (error) {
+          setCatalog(result.catalog);
+          setRevision(result.revision);
+          setErrorKey(errorMessageKey(error));
+          return;
+        }
+        clearProviderStatus(result.provider);
+        setProviderEditing(result.provider);
+        setSelectedProviderId(result.provider.id);
+        setProviderForm(providerFormValues(result.provider));
+        setSelectedModelId(builtModel.model.id);
+        setModelForm(modelFormValues(builtModel.model));
+        setSetupModelId('');
+        setSetupModelName('');
+        setSecret('');
+        setStatusKey('providers.saved');
+        resetChecks();
+        resetModelList();
+        if (result.recovery.status === 'failed') {
+          setErrorKey(result.recovery.messageKey);
+        }
+      } finally {
+        bytes.fill(0);
+      }
     });
   }
 
@@ -342,14 +806,21 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
       setErrorKey('providers.idRequired');
       return;
     }
+    const enteredModelId = modelForm.id.trim();
     if (
       selectedModelId === null &&
-      modelById(catalog, selectedProvider.id, modelForm.id.trim()) !== undefined
+      modelsOf(catalog, selectedProvider.id).some(
+        (model) => (model.wireId ?? model.id) === enteredModelId,
+      )
     ) {
       setErrorKey('error.conflict');
       return;
     }
-    const built = buildModel(selectedProvider.id, modelForm);
+    const built = buildModel(selectedProvider.id, modelForm, {
+      existingIds: modelsOf(catalog, selectedProvider.id).map((model) => model.id),
+      protocol: selectedProvider.api,
+      endpoint: selectedProvider.baseUrl,
+    });
     if (!built.ok) {
       setErrorKey('providers.numberInvalid');
       return;
@@ -381,7 +852,7 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
   }
 
   async function runCheck(kind: RunningCheck): Promise<void> {
-    if (selectedProvider === null) {
+    if (selectedProvider === null || !formLocationMatchesSaved) {
       return;
     }
     if (selectedModel === null) {
@@ -397,8 +868,20 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
       setErrorKey('error.generic');
       return;
     }
+    const checkKeyResult = providerCheckKey(selectedProvider, selectedModel);
+    if (!checkKeyResult.ok) {
+      setErrorKey('error.generic');
+      return;
+    }
+    const checkKey = checkKeyResult.value;
+    const locationResult = providerLocationKey(selectedProvider);
+    const statusLocation = locationResult.ok ? locationResult.value : null;
+    const epoch = (checkEpochRef.current += 1);
     const controller = new AbortController();
     abortRef.current = controller;
+    if (kind === 'test' && statusLocation !== null) {
+      providerCredentialStatus.set(statusLocation, 'pending');
+    }
     setRunning(kind);
     setErrorKey(null);
     if (kind === 'test') {
@@ -408,6 +891,10 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
     } else {
       setProbeDisplay(null);
     }
+    const isCurrent = (): boolean =>
+      epoch === checkEpochRef.current &&
+      !controller.signal.aborted &&
+      currentCheckKeyRef.current === checkKey;
     try {
       if (kind === 'test') {
         const result = await testProvider({
@@ -418,7 +905,13 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
           signal: controller.signal,
           now: () => Date.now(),
         });
+        if (!isCurrent()) {
+          return;
+        }
         if (result.ok) {
+          if (statusLocation !== null) {
+            providerCredentialStatus.set(statusLocation, 'verified');
+          }
           setTestDisplay({
             kind,
             ok: true,
@@ -430,8 +923,14 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
             reportedModels: null,
             updatedModels: [],
           });
-          setTestPassedKey(currentSelectionKey);
+          setTestPassedKey(checkKey);
         } else {
+          if (statusLocation !== null) {
+            providerCredentialStatus.set(
+              statusLocation,
+              isCredentialFailureError(result.error) ? 'failed' : 'unverified',
+            );
+          }
           setTestDisplay({
             kind,
             ok: false,
@@ -446,6 +945,23 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
         }
         return;
       }
+      const testedKey = testPassedKey;
+      if (testedKey === null || testedKey !== checkKey) {
+        if (isCurrent()) {
+          setProbeDisplay({
+            kind,
+            ok: false,
+            origin: null,
+            latencyMs: 0,
+            status: null,
+            errorCode: 'ProbeRequiresTest',
+            requiresTest: true,
+            reportedModels: null,
+            updatedModels: [],
+          });
+        }
+        return;
+      }
       const result = await probeProvider({
         config: resolved.value,
         secretSource: storage.secretSources,
@@ -453,8 +969,12 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
         catalog: storage.store.providerCatalog,
         signal: controller.signal,
         now: () => Date.now(),
-        testPassed: probeAllowed,
+        testPassed: true,
+        testedCheckKey: testedKey,
       });
+      if (!isCurrent()) {
+        return;
+      }
       if (result.ok) {
         setProbeDisplay({
           kind,
@@ -482,8 +1002,19 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
         });
       }
     } finally {
-      abortRef.current = null;
-      setRunning(null);
+      if (
+        kind === 'test' &&
+        statusLocation !== null &&
+        providerCredentialStatus.get(statusLocation) === 'pending'
+      ) {
+        providerCredentialStatus.set(statusLocation, 'unverified');
+      }
+      if (epoch === checkEpochRef.current) {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        setRunning(null);
+      }
     }
   }
 
@@ -509,6 +1040,53 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
 
   const providerListEmpty = catalog.providers.length === 0;
   const secretConfigured = providerEditing !== null && providerHasSecret(providerEditing);
+  const setupOption = providerSetupOption(setupOptionId);
+  const setupEndpointCheck = validateProviderSetupEndpoint({
+    optionId: setupOptionId,
+    baseUrl: providerForm.baseUrl,
+    allowLanHttp: providerForm.allowLanHttp,
+  });
+  const setupDisclosure = buildProviderSetupDisclosure({
+    optionId: setupOptionId,
+    baseUrl: providerForm.baseUrl,
+    allowLanHttp: providerForm.allowLanHttp,
+    secretMode,
+    hasEndpoint: setupEndpointCheck.ok,
+    hasKey: secret.trim().length > 0,
+    hasModel: setupModelId.trim().length > 0,
+    platform: 'web',
+  });
+  const editSetupOption =
+    selectedProvider === null
+      ? null
+      : (matchedSetupOption(selectedProvider) ??
+        providerSetupOption(
+          selectedProvider.api === 'anthropic-messages'
+            ? 'advanced-anthropic-compatible'
+            : 'custom-openai-compatible',
+        ));
+  const editDisclosure = buildProviderSetupDisclosure({
+    optionId: editSetupOption?.optionId ?? null,
+    baseUrl: providerForm.baseUrl,
+    allowLanHttp: providerForm.allowLanHttp,
+    secretMode,
+    hasEndpoint: formEndpoint?.decision === 'allow',
+    hasKey: secretConfigured || secret.trim().length > 0,
+    hasModel: selectedModel !== null,
+    platform: 'web',
+    existingProvider: true,
+  });
+  const manualDisclosure = buildProviderSetupDisclosure({
+    optionId: setupOptionId,
+    baseUrl: providerForm.baseUrl,
+    allowLanHttp: providerForm.allowLanHttp,
+    secretMode,
+    hasEndpoint: formEndpoint?.decision === 'allow',
+    hasKey: secretConfigured || secret.trim().length > 0,
+    hasModel: selectedModel !== null,
+    platform: 'web',
+    existingProvider: true,
+  });
 
   return (
     <div className="stack">
@@ -585,6 +1163,303 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
             {providerEditing === null ? t('providers.create') : t('providers.edit')}
           </h3>
 
+          {providerEditing === null ? (
+            <section id="provider-setup" className="stack" aria-labelledby="provider-setup-title">
+              <h4 id="provider-setup-title" className="panel-title">
+                {t('providers.chooseProvider')}
+              </h4>
+              <ol className="small muted">
+                {PROVIDER_SETUP_STEPS.map((step) => (
+                  <li key={step.id}>{t(step.labelKey)}</li>
+                ))}
+              </ol>
+              <div
+                id="provider-setup-options"
+                className="row"
+                role="radiogroup"
+                aria-label={t('providers.chooseProvider')}
+              >
+                {PROVIDER_SETUP_OPTIONS.map((option) => {
+                  const selected = setupOptionId === option.optionId;
+                  return (
+                    <button
+                      key={option.optionId}
+                      id={`provider-setup-option-${option.optionId}`}
+                      className={
+                        selected ? 'button button-primary button-small' : 'button button-small'
+                      }
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      disabled={busy}
+                      onClick={() => {
+                        chooseSetupOption(option);
+                      }}
+                    >
+                      {option.displayName} · {t(providerOptionKindKey(option))}
+                    </button>
+                  );
+                })}
+              </div>
+              {setupOption === null ? null : (
+                <div id="provider-setup-details" className="stack">
+                  <p className="small muted">
+                    {t('providers.presetVersion')}: {String(setupOption.version)} ·{' '}
+                    {t('providers.presetBasePath')}:{' '}
+                    {setupOption.basePath.length > 0 ? setupOption.basePath : '-'}
+                  </p>
+                  <p className="small muted">
+                    {t('providers.presetRequiredHeaders')}: {setupOption.requiredHeaders.join(', ')}
+                  </p>
+                  <p className="small muted">
+                    {t('providers.presetSupportedClients')}: {t('providers.clientsWeb')} —{' '}
+                    {t(providerRouteMessageKey(setupOption, 'web'))}; {t('providers.clientsNative')}{' '}
+                    — {t(providerRouteMessageKey(setupOption, 'native'))}
+                  </p>
+                  <p className="small muted">
+                    {t('providers.presetLimits')}:{' '}
+                    {setupOption.documentedLimits.contextWindow === null &&
+                    setupOption.documentedLimits.maxOutputTokens === null
+                      ? t('providers.presetLimitsUnknown')
+                      : `${String(setupOption.documentedLimits.contextWindow ?? '-')} / ${String(setupOption.documentedLimits.maxOutputTokens ?? '-')}`}
+                  </p>
+                  <p id="provider-setup-route" className="notice">
+                    {t(providerRouteMessageKey(setupOption, 'web'))}
+                  </p>
+                </div>
+              )}
+              <div className="field">
+                <label className="field-label" htmlFor="provider-setup-endpoint">
+                  {t('providers.stepEndpoint')}
+                </label>
+                <input
+                  id="provider-setup-endpoint"
+                  className="input"
+                  inputMode="url"
+                  value={providerForm.baseUrl}
+                  disabled={busy || setupOptionId === null}
+                  aria-invalid={setupEndpointCheck.ok ? false : true}
+                  onChange={(event) => {
+                    handleEndpointChange(event.target.value);
+                  }}
+                />
+                {setupOption === null ? null : (
+                  <p className="small muted">{t(providerEndpointHintKey(setupOption))}</p>
+                )}
+                <p className="small muted">
+                  {t('providers.endpointOrigin')}:{' '}
+                  {formEndpoint?.origin ?? t('providers.endpointDenied')}
+                </p>
+              </div>
+              {setupOptionId === null ? null : (
+                <ProviderDisclosurePanel
+                  id="provider-setup-disclosure"
+                  disclosure={setupDisclosure}
+                />
+              )}
+              <div className="field">
+                <label className="field-label" htmlFor="provider-setup-secret">
+                  {t('providers.stepKey')}
+                </label>
+                <div className="row">
+                  <label className="row" htmlFor="provider-setup-secret-mode-session">
+                    <input
+                      type="radio"
+                      name="provider-setup-secret-mode"
+                      id="provider-setup-secret-mode-session"
+                      checked={secretMode === 'session'}
+                      disabled={busy || setupOptionId === null}
+                      onChange={() => {
+                        setSecretMode('session');
+                      }}
+                    />
+                    {t('providers.secretSessionOnly')}
+                  </label>
+                  <label className="row" htmlFor="provider-setup-secret-mode-encrypted">
+                    <input
+                      type="radio"
+                      name="provider-setup-secret-mode"
+                      id="provider-setup-secret-mode-encrypted"
+                      checked={secretMode === 'encrypted'}
+                      disabled={busy || setupOptionId === null}
+                      onChange={() => {
+                        setSecretMode('encrypted');
+                      }}
+                    />
+                    {t('providers.secretSaveEncrypted')}
+                  </label>
+                </div>
+                <input
+                  id="provider-setup-secret"
+                  className="input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={t('providers.secretPlaceholder')}
+                  value={secret}
+                  disabled={busy || setupOptionId === null}
+                  onChange={(event) => {
+                    setSecret(event.target.value);
+                  }}
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="provider-setup-model-id">
+                  {t('providers.stepModel')}
+                </label>
+                <div className="row">
+                  <button
+                    id="provider-setup-list-models"
+                    className="button button-small"
+                    type="button"
+                    disabled={
+                      busy ||
+                      setupOptionId === null ||
+                      !setupEndpointCheck.ok ||
+                      secret.trim().length === 0 ||
+                      modelList.status === 'loading'
+                    }
+                    onClick={() => void handleListModels()}
+                  >
+                    {modelList.status === 'loading'
+                      ? t('providers.listing')
+                      : t('providers.listModels')}
+                  </button>
+                  {modelList.status === 'loading' ? (
+                    <button
+                      id="provider-setup-list-cancel"
+                      className="button button-small button-danger"
+                      type="button"
+                      onClick={cancelModelListing}
+                    >
+                      {t('providers.listCancel')}
+                    </button>
+                  ) : null}
+                </div>
+                <p id="provider-setup-list-hint" className="small muted">
+                  {t('providers.listManualHint')}
+                </p>
+                {modelList.status === 'loading' ? (
+                  <p id="provider-setup-list-loading" className="status" role="status">
+                    {t('providers.listing')}
+                  </p>
+                ) : null}
+                {modelList.errorKey === null ? null : (
+                  <p
+                    id="provider-setup-list-state"
+                    className={modelList.status === 'error' ? 'alert' : 'notice'}
+                    role={modelList.status === 'error' ? 'alert' : 'status'}
+                  >
+                    {t(modelList.errorKey)}
+                  </p>
+                )}
+                {modelList.status === 'done' &&
+                modelList.models.length === 0 &&
+                !modelList.truncated ? (
+                  <p id="provider-setup-list-empty" className="muted">
+                    {t('providers.listEmpty')}
+                  </p>
+                ) : null}
+                {modelList.truncated ? (
+                  <p id="provider-setup-list-truncated" className="notice">
+                    {t('providers.listTruncated')}
+                  </p>
+                ) : null}
+                {modelList.models.length === 0 ? null : (
+                  <div id="provider-setup-list-results" className="stack">
+                    <p className="small muted">{t('providers.listTitle')}</p>
+                    <ul className="list" aria-label={t('providers.listTitle')}>
+                      {modelList.models.map((candidate) => {
+                        const selected = setupModelId.trim() === candidate.wireId;
+                        const unknownLimits =
+                          candidate.reported.contextWindow === null ||
+                          candidate.reported.maxOutputTokens === null;
+                        return (
+                          <li
+                            key={candidate.wireId}
+                            className="list-item"
+                            data-active={selected}
+                            data-wire-id={candidate.wireId}
+                          >
+                            <button
+                              className="list-item-button"
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => {
+                                setSetupModelId(candidate.wireId);
+                                setSetupModelName(candidate.displayName ?? '');
+                              }}
+                            >
+                              <span className="list-item-title">
+                                {candidate.displayName ?? candidate.wireId}
+                              </span>
+                              <span className="row small muted">
+                                {t('providers.listWireId')}: {candidate.wireId} ·{' '}
+                                {t('providers.listInternalId')}: {candidate.internalId}
+                              </span>
+                              <span className="row small muted">
+                                {unknownLimits
+                                  ? t('providers.listUnknownLimits')
+                                  : `${String(candidate.reported.contextWindow ?? '-')} / ${String(candidate.reported.maxOutputTokens ?? '-')}`}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {modelList.duplicatesRemoved > 0 ? (
+                      <p id="provider-setup-list-duplicates" className="small muted">
+                        {t('providers.listDuplicates')}: {String(modelList.duplicatesRemoved)}
+                      </p>
+                    ) : null}
+                    {modelList.invalidEntries > 0 ? (
+                      <p id="provider-setup-list-invalid" className="small muted">
+                        {t('providers.listInvalid')}: {String(modelList.invalidEntries)}
+                      </p>
+                    ) : null}
+                  </div>
+                )}
+                <input
+                  id="provider-setup-model-id"
+                  className="input"
+                  autoComplete="off"
+                  placeholder={t('providers.modelIdLabel')}
+                  value={setupModelId}
+                  disabled={busy || setupOptionId === null}
+                  onChange={(event) => {
+                    setSetupModelId(event.target.value);
+                  }}
+                />
+                <label className="field-label" htmlFor="provider-setup-model-name">
+                  {t('providers.modelNameLabel')}
+                </label>
+                <input
+                  id="provider-setup-model-name"
+                  className="input"
+                  autoComplete="off"
+                  value={setupModelName}
+                  disabled={busy || setupOptionId === null}
+                  onChange={(event) => {
+                    setSetupModelName(event.target.value);
+                  }}
+                />
+              </div>
+              <div className="row">
+                <button
+                  id="provider-setup-connect"
+                  className="button button-primary"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSetupConnect()}
+                >
+                  {busy ? t('providers.connecting') : t('providers.connect')}
+                </button>
+              </div>
+            </section>
+          ) : (
+            <ProviderDisclosurePanel id="provider-disclosure" disclosure={editDisclosure} />
+          )}
+
+          <h4 className="panel-title">{t('providers.manualSetup')}</h4>
           <form className="stack" onSubmit={(event) => void handleProviderSubmit(event)} noValidate>
             <div className="field">
               <label className="field-label" htmlFor="provider-id">
@@ -626,7 +1501,7 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
                 value={providerForm.api}
                 disabled={busy}
                 onChange={(event) => {
-                  patchProvider({ api: event.target.value as ProviderProtocol });
+                  handleProtocolChange(event.target.value as ProviderProtocol);
                 }}
               >
                 {(Object.keys(PROVIDER_PROTOCOL_LABELS) as readonly ProviderProtocol[]).map(
@@ -670,6 +1545,7 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
                   onChange={(event) => {
                     patchProvider({ allowLanHttp: event.target.checked });
                     resetChecks();
+                    resetModelList();
                   }}
                 />
                 {t('providers.allowLan')}
@@ -680,6 +1556,13 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
                 </p>
               ) : null}
             </div>
+
+            {providerEditing === null ? (
+              <ProviderDisclosurePanel
+                id="provider-manual-disclosure"
+                disclosure={manualDisclosure}
+              />
+            ) : null}
 
             <fieldset className="field fieldset-reset">
               <legend className="field-label">{t('providers.secretLabel')}</legend>
@@ -899,6 +1782,21 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
                 }}
               />
             </div>
+            <div className="field">
+              <label className="field-label" htmlFor="model-thinking">
+                {t('providers.modelThinkingLabel')}
+              </label>
+              <input
+                id="model-thinking"
+                className="input"
+                value={modelForm.thinking}
+                disabled={busy}
+                placeholder="low=1024, high=4096"
+                onChange={(event) => {
+                  patchModel({ thinking: event.target.value });
+                }}
+              />
+            </div>
             <p id="model-capability-hint" className="small muted">
               {selectedModel === null
                 ? t('providers.modelCapabilityUnknown')
@@ -986,7 +1884,9 @@ export function ProvidersScreen({ storage, onBack }: ProvidersScreenProps) {
               <button
                 className="button"
                 type="button"
-                disabled={busy || running !== null || selectedProvider === null}
+                disabled={
+                  busy || running !== null || selectedProvider === null || !formLocationMatchesSaved
+                }
                 onClick={() => void runCheck('test')}
               >
                 {running === 'test' ? t('providers.testing') : t('providers.test')}

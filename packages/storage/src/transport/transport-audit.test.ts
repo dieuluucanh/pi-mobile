@@ -292,18 +292,18 @@ describe('Test and Probe against the actual loopback fake-provider origin', () =
       });
       const secret = 'sk-fake-probe-secret';
       const outcome = await createProviderMetadataTransport(runtime).fetchModels({
-        provider: providerFor(`${baseUrl}/v1`),
+        provider: providerFor(`${baseUrl}/scenario-404/v1`),
         credentials: credentials(secret),
         signal: new AbortController().signal,
       });
 
       expect(outcome).toEqual({ ok: true, status: 404, origin, models: [] });
       expect(fake.requests).toHaveLength(1);
-      expect(fake.requests[0]).toMatchObject({ method: 'GET', path: '/v1/models' });
+      expect(fake.requests[0]).toMatchObject({ method: 'GET', path: '/scenario-404/v1/models' });
       expect(fake.requests[0]?.headerNames).toEqual(
         expect.arrayContaining(['accept', 'authorization']),
       );
-      expect(seen[0]?.url).toBe(`${baseUrl}/v1/models`);
+      expect(seen[0]?.url).toBe(`${baseUrl}/scenario-404/v1/models`);
       expect(seen[0]?.url).not.toContain(secret);
       expect(JSON.stringify(outcome)).not.toContain(secret);
     } finally {

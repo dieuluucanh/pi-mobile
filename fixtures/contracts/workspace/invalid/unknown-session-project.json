@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "workspace_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+  "name": "Unknown Session Project",
+  "projects": [
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "name": "My chats",
+      "archived": false,
+      "instructions": {
+        "agentsMd": null,
+        "notes": null
+      }
+    }
+  ],
+  "defaultProjectId": "55555555-5555-4555-8555-555555555555",
+  "lastActiveProjectId": "55555555-5555-4555-8555-555555555555",
+  "sessionIndex": [
+    {
+      "id": "s-1",
+      "title": "Hello",
+      "updatedAt": "2026-12-10T00:00:00.000Z",
+      "archived": false,
+      "projectId": "99999999-9999-4999-8999-999999999999"
+    }
+  ]
+}

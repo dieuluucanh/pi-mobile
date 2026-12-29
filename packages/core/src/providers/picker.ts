@@ -19,17 +19,18 @@
  */
 
 import {
-  THINKING_LEVELS,
+  type CapabilityEvidenceSource,
   type ConfigCatalog,
   type ConfigLayerDocument,
   type InputModality,
   type ModelDocument,
   type ModelSource,
+  type ProviderDocument,
   type ThinkingConfig,
   type ThinkingLevel,
   type WorkspaceDocument,
 } from '../contracts/index.js';
-import type { MessageKey } from '../i18n/index.js';
+import { t, type MessageKey } from '../i18n/index.js';
 import { parseConfigLayerDocument } from '../contracts/parse.js';
 import { modelChoicePatch, patchWorkspaceDocument } from './workspace-patch.js';
 import {
@@ -40,6 +41,12 @@ import {
   type ReportedModelCapabilities,
   type ResolvedThinking,
 } from './rules.js';
+import {
+  resolveCapabilityThinking,
+  resolveModelCapabilities,
+  type ModelCapabilityResult,
+} from './capabilities.js';
+import { isKnownThinkingLevel, thinkingChoicesFor } from './thinking.js';
 
 /** One provider section of the picker, in catalog provider order. */
 export interface ProviderModelGroup {
@@ -86,8 +93,8 @@ export function groupModelsByProvider(catalog: ConfigCatalog): readonly Provider
   return Object.freeze(groups);
 }
 
-/** Honest capability-source label key. */
-export function capabilitySourceKey(source: ModelSource): MessageKey {
+/** Honest capability-source label key (including explicit unknown). */
+export function capabilitySourceKey(source: ModelSource | CapabilityEvidenceSource): MessageKey {
   switch (source) {
     case 'user':
       return 'providers.capabilityUser';
@@ -95,6 +102,8 @@ export function capabilitySourceKey(source: ModelSource): MessageKey {
       return 'providers.capabilityProbed';
     case 'declared':
       return 'providers.capabilityDeclared';
+    case 'unknown':
+      return 'providers.capabilityUnknown';
     default: {
       const exhaustive: never = source;
       throw new Error(`unknown model source: ${String(exhaustive)}`);
@@ -134,27 +143,35 @@ export function capabilityDisplay(record: ModelCapabilityRecord): CapabilityDisp
 
 /** What the thinking settings may offer for one model. */
 export interface ThinkingGating {
-  /** True only when the model declares at least one known thinking level. */
+  /** True only when the model declares at least one encodable thinking choice/off. */
   readonly supported: boolean;
-  /** Declared levels in the contract's fixed order. */
+  /** Declared native choice ids in the stable contract order. */
   readonly levels: readonly ThinkingLevel[];
+  /** True when a declared provider-native Off choice exists. */
+  readonly offAvailable: boolean;
+  /** Choice id used for explicit Off, when offered. */
+  readonly offLevel: ThinkingLevel | null;
 }
 
 /**
- * Gate thinking controls on the model's declared thinking map.
+ * Gate thinking controls on the model's declared thinking map for one protocol.
  *
- * No map means no controls at all. An unknown key in a declared map is ignored
- * rather than offered, because no adapter could send it.
+ * No map means no controls at all. Invalid keys/values and Anthropic budgets
+ * below the documented minimum are ignored rather than offered, because no
+ * adapter could send them. Provider-native ids beyond the four canonical
+ * levels are offered with their exact native encoding.
  */
-export function thinkingGating(model: Pick<ModelDocument, 'thinking'>): ThinkingGating {
-  const declared = model.thinking;
-  if (declared === undefined) {
-    return Object.freeze({ supported: false, levels: Object.freeze([]) });
-  }
-  const levels = THINKING_LEVELS.filter((level) =>
-    Object.prototype.hasOwnProperty.call(declared, level),
-  );
-  return Object.freeze({ supported: levels.length > 0, levels: Object.freeze(levels) });
+export function thinkingGating(
+  model: Pick<ModelDocument, 'thinking'>,
+  protocol: ModelCapabilityResult['protocol'] | null = null,
+): ThinkingGating {
+  const choices = thinkingChoicesFor(protocol, model.thinking);
+  return Object.freeze({
+    supported: choices.supported,
+    levels: Object.freeze(choices.choices.map((choice) => choice.id)),
+    offAvailable: choices.offChoice !== null,
+    offLevel: choices.offChoice?.id ?? null,
+  });
 }
 
 /** Resolve a thinking request against one model (same rule the adapters use). */
@@ -165,16 +182,98 @@ export function pickerThinking(
   return resolveThinking(model, request);
 }
 
-const THINKING_LEVEL_KEYS: Readonly<Record<ThinkingLevel, MessageKey>> = Object.freeze({
+const THINKING_LEVEL_KEYS: Readonly<Record<string, MessageKey>> = Object.freeze({
   minimal: 'thinking.level.minimal',
   low: 'thinking.level.low',
   medium: 'thinking.level.medium',
   high: 'thinking.level.high',
+  xhigh: 'thinking.level.xhigh',
+  max: 'thinking.level.max',
+  none: 'thinking.level.off',
+  off: 'thinking.level.off',
 });
 
-/** Catalog key for one thinking level label. */
+/** Catalog key for one thinking level label; native ids use the native badge. */
 export function thinkingLevelKey(level: ThinkingLevel): MessageKey {
-  return THINKING_LEVEL_KEYS[level];
+  return THINKING_LEVEL_KEYS[level] ?? 'thinking.level.native';
+}
+
+/** Human-readable label for one thinking choice (native id shown verbatim). */
+export function thinkingLevelLabel(
+  level: ThinkingLevel,
+  translate: (key: MessageKey) => string = t,
+): string {
+  if (!isKnownThinkingLevel(level) && THINKING_LEVEL_KEYS[level] === undefined) {
+    return level;
+  }
+  return translate(thinkingLevelKey(level));
+}
+
+/** Result-driven capability display used by both pickers. */
+export interface ModelCapabilityDisplay extends CapabilityDisplay {
+  readonly result: ModelCapabilityResult;
+  readonly contextSourceKey: MessageKey;
+  readonly outputSourceKey: MessageKey;
+  readonly inputSourceKey: MessageKey;
+  readonly thinkingSourceKey: MessageKey;
+  readonly usesAppBudget: boolean;
+}
+
+/** Render the one unified capability result with honest per-capability labels. */
+export function modelCapabilityDisplay(
+  provider: ProviderDocument | null | undefined,
+  model: ModelDocument,
+): ModelCapabilityDisplay {
+  const result = resolveModelCapabilities(provider, model);
+  const merged = mergeModelCapabilities(
+    {
+      source:
+        result.contextWindow.source === 'unknown' || result.maxOutputTokens.source === 'unknown'
+          ? 'declared'
+          : result.maxOutputTokens.source,
+      contextWindow: result.contextWindow.value,
+      maxOutputTokens: result.maxOutputTokens.value,
+    },
+    {},
+  );
+  const unknown = [
+    ...(result.contextWindow.value === null ? (['contextWindow'] as const) : []),
+    ...(result.maxOutputTokens.value === null ? (['maxOutputTokens'] as const) : []),
+  ];
+  const source =
+    result.contextWindow.source === 'unknown' && result.maxOutputTokens.source === 'unknown'
+      ? 'unknown'
+      : result.maxOutputTokens.source !== 'unknown'
+        ? result.maxOutputTokens.source
+        : result.contextWindow.source;
+  const hintKey: MessageKey | null =
+    unknown.length > 0
+      ? 'providers.modelCapabilityUnknown'
+      : source === 'declared'
+        ? 'providers.capabilityHint'
+        : null;
+  return Object.freeze({
+    ...merged,
+    unknown,
+    pickerHint: unknown.length > 0 ? 'probe' : null,
+    sourceKey: capabilitySourceKey(source),
+    hintKey,
+    result,
+    contextSourceKey: capabilitySourceKey(result.contextWindow.source),
+    outputSourceKey: capabilitySourceKey(result.maxOutputTokens.source),
+    inputSourceKey: capabilitySourceKey(result.input.source),
+    thinkingSourceKey: capabilitySourceKey(result.thinking.source),
+    usesAppBudget: result.requestBudget.appBudget,
+  });
+}
+
+/** Resolve thinking through the unified capability result (same as encoders). */
+export function pickerCapabilityThinking(
+  provider: ProviderDocument | null | undefined,
+  model: ModelDocument,
+  request?: ThinkingConfig,
+): ReturnType<typeof resolveCapabilityThinking> {
+  return resolveCapabilityThinking(resolveModelCapabilities(provider, model), request);
 }
 
 /** Input modes the composer can actually accept versus the ones it gates. */

@@ -18,6 +18,7 @@
  * storage, no revision handling — the caller owns optimistic concurrency.
  */
 import {
+  DEFAULT_PROJECT_NAME,
   parseWorkspaceDocument,
   type MemoryScope,
   type ModelReference,
@@ -26,6 +27,7 @@ import {
   type WorkspaceDocument,
 } from '../contracts/index.js';
 import { USE_CASE_IDS, type UseCaseId } from '../use-cases/catalog.js';
+import { defaultProjectIdForWorkspace } from '../contracts/workspace-upgrade.js';
 import type { ModelChoice } from './picker.js';
 
 /** The fields the workspace form edits. Everything else is preserved. */
@@ -94,11 +96,27 @@ export function workspaceDocumentFromForm(input: {
   readonly workspaceId: string;
   readonly values: WorkspaceFormValues;
   readonly base?: WorkspaceDocument;
+  readonly generateProjectId?: () => string;
 }): WorkspaceDocument {
   const { values, base } = input;
+  const generatedProjectId =
+    base !== undefined
+      ? undefined
+      : input.generateProjectId !== undefined
+        ? input.generateProjectId()
+        : defaultProjectIdForWorkspace(input.workspaceId);
+  const defaultProject =
+    base !== undefined
+      ? undefined
+      : {
+          id: generatedProjectId as string,
+          name: DEFAULT_PROJECT_NAME,
+          archived: false,
+          instructions: { agentsMd: null, notes: null },
+        };
   const candidate = {
     ...(base ?? {}),
-    schemaVersion: 1 as const,
+    schemaVersion: 2 as const,
     workspace_id: input.workspaceId,
     // Only the fields the form edits are overridden below.
     name: values.name.trim(),
@@ -117,6 +135,9 @@ export function workspaceDocumentFromForm(input: {
     // the ceiling stays the upper bound the access resolver enforces.
     memoryScope: values.memoryScope,
     memory: values.memoryScope,
+    projects: base?.projects ?? [defaultProject],
+    defaultProjectId: base?.defaultProjectId ?? generatedProjectId,
+    lastActiveProjectId: base?.lastActiveProjectId ?? generatedProjectId,
     sessionIndex: base?.sessionIndex ?? [],
     trust: base?.trust ?? 'untrusted',
     policy: {

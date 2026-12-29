@@ -18,3 +18,8 @@ export * from './transport/turn.js';
 export * from './providers/index.js';
 export * from './config/index.js';
 export * from './memory/index.js';
+export * from './bootstrap/index.js';
+export * from './projects/index.js';
+export * from './attachments/index.js';
+export * from './portability/index.js';
+export * from './skills/index.js';

@@ -24,27 +24,50 @@
 import { rmSync } from 'node:fs';
 
 import {
+  SESSION_TITLE_FALLBACK,
+  UNCONFIGURED_PROVIDER_CATALOG,
+  WORKSPACE_DATA_BEGIN,
   appendMessage,
+  appendModelChange,
+  appendThinkingLevelChange,
+  attachmentMetadataFromDescriptor,
+  attachmentTrayReducer,
+  buildWebSearchAuditEvent,
+  createAttachmentTrayState,
+  createChatSession,
   createSessionPayload,
+  decodeSessionPayload,
+  deleteProject,
   encodeSessionPayload,
+  moveSession,
   parseConfigCatalogDocument,
   parseWorkspaceDocument,
+  portableAttachmentReferenceFromDescriptor,
+  resolveAttachmentAvailability,
+  sessionAssistantIdentity,
+  sessionContextEntryIds,
+  sessionModelSelection,
   sessionTitle,
+  validateAttachmentCandidate,
   type ConfigCatalog,
   type SecretRef,
   type SessionIndexEntry,
+  type WebSearchAuditEvent,
   type WorkspaceDocument,
 } from '@pi-mobile/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { AAD_DOMAIN, encodeAad } from '../adapters/crypto/aad.js';
+import { prepareAttachmentSend } from '../attachments.js';
 import type { RandomSource } from '../adapters/crypto/shared.js';
 import { createWebCryptoCryptoPort } from '../adapters/crypto/webcrypto.js';
 import { Conflict, NotFound, UnsupportedSchemaVersion } from '../errors.js';
 import type {
+  AttachmentRepository,
   MemoryRepository,
   ProviderCatalogRepository,
   ProviderSecretRepository,
+  SearchAuditRepository,
   SessionRepository,
   SQLiteDriver,
   Vault,
@@ -172,6 +195,8 @@ export interface StoreAdapterOptions {
   readonly createIdbFactory?: () => IDBFactory;
   /** IndexedDB database name (required for `indexeddb`). */
   readonly databaseName?: string;
+  /** Injected UUID generator for legacy workspace project migration. */
+  readonly generateProjectId?: () => string;
 }
 
 /** What a newer-revision open refused, and what stayed stored afterwards. */
@@ -189,6 +214,8 @@ export interface StoreAdapter {
   readonly memories: MemoryRepository;
   readonly providers: ProviderCatalogRepository;
   readonly secrets: ProviderSecretRepository;
+  readonly attachments: AttachmentRepository;
+  readonly audits: SearchAuditRepository;
   open(): Promise<void>;
   close(): Promise<void>;
   restart(mode: RestartMode): Promise<void>;
@@ -197,10 +224,38 @@ export interface StoreAdapter {
    * then reopen at the current revision so the real migration runs.
    */
   reopenFromRevision1(document: WorkspaceDocument): Promise<void>;
+  /** Persist one raw workspace document at the given revision for migration tests. */
+  seedRawWorkspace(document: Record<string, unknown>, revision?: number): Promise<void>;
+  /** Stored workspace record revision (undefined when absent). */
+  workspaceRecordRevision(workspaceId: string): Promise<number | undefined>;
   /** Attempt to open a backing store recorded at a newer revision. */
   openNewerRevision(): Promise<NewerRevisionRefusal>;
   /** The stored schema revision. */
   readRevision(): Promise<number>;
+  /** Raw attachment tables/stores for plaintext and count inspection. */
+  inspectRawAttachmentStorage(): Promise<{
+    readonly manifests: readonly Record<string, unknown>[];
+    readonly records: readonly Record<string, unknown>[];
+    readonly blobs: readonly Record<string, unknown>[];
+  }>;
+  /** Seed one raw orphan attachment set for a non-existent session. */
+  seedOrphanAttachmentSet(
+    workspaceId: string,
+    sessionId: string,
+    attachmentId: string,
+  ): Promise<void>;
+  /** Copy one attachment record + original blob under another identity key. */
+  copyAttachmentRecordAndBlob(
+    from: readonly [string, string, string],
+    to: readonly [string, string, string],
+  ): Promise<void>;
+  /** Raw search-audit table/store rows for plaintext and shape inspection. */
+  inspectRawSearchAuditStorage(): Promise<readonly Record<string, unknown>[]>;
+  /** Copy one raw search-audit row under another identity key. */
+  copySearchAuditRecord(
+    from: readonly [string, string, string],
+    to: readonly [string, string, string],
+  ): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -501,6 +556,14 @@ class ConformanceStoreAdapter implements StoreAdapter {
     return this.#store().providerSecrets;
   }
 
+  get attachments(): AttachmentRepository {
+    return this.#store().attachments;
+  }
+
+  get audits(): SearchAuditRepository {
+    return this.#store().searchAudits;
+  }
+
   async open(): Promise<void> {
     if (this.kind === 'sqlite') {
       const path = this.#options.databasePath;
@@ -516,7 +579,14 @@ class ConformanceStoreAdapter implements StoreAdapter {
         this.#sqlite = {
           path,
           driver,
-          store: createSqliteStore({ driver, vault, encodeAad: encodeRecordAad }),
+          store: createSqliteStore({
+            driver,
+            vault,
+            encodeAad: encodeRecordAad,
+            ...(this.#options.generateProjectId === undefined
+              ? {}
+              : { generateProjectId: this.#options.generateProjectId }),
+          }),
         };
       } catch (error) {
         await driver.close();
@@ -538,6 +608,9 @@ class ConformanceStoreAdapter implements StoreAdapter {
       name,
       vault,
       encodeAad: encodeRecordAad,
+      ...(this.#options.generateProjectId === undefined
+        ? {}
+        : { generateProjectId: this.#options.generateProjectId }),
     });
     await store.open();
     this.#idb = { name, factory, store };
@@ -649,6 +722,75 @@ class ConformanceStoreAdapter implements StoreAdapter {
     await this.open();
   }
 
+  async seedRawWorkspace(document: Record<string, unknown>, revision = 1): Promise<void> {
+    const workspaceId = String(document['workspace_id']);
+    const vault = await this.#vaultInstance();
+    const sealed = await vault.encrypt({
+      plaintext: encodeUtf8(JSON.stringify(document)),
+      aad: encodeRecordAad({ kind: WORKSPACE_RECORD_KIND, id: workspaceId, revision }),
+    });
+    if (this.kind === 'sqlite') {
+      const sqlite = this.#sqlite;
+      if (sqlite === undefined) {
+        throw new Error('The sqlite conformance adapter is not open.');
+      }
+      await sqlite.driver.run(
+        'INSERT INTO workspaces(workspace_id, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET nonce = excluded.nonce, ciphertext = excluded.ciphertext, tag = excluded.tag, revision = excluded.revision',
+        [workspaceId, sealed.nonce, sealed.ciphertext, sealed.tag, revision],
+      );
+      return;
+    }
+    const name = this.#requireIdbName();
+    const factory = this.#requireIdbFactory();
+    const database = await openRawDatabase(factory, name);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction('workspaces', 'readwrite');
+        transaction
+          .objectStore('workspaces')
+          .put({ workspace_id: workspaceId, ...sealed, revision });
+        transaction.oncomplete = () => {
+          resolve();
+        };
+        transaction.onerror = () => {
+          reject(transaction.error);
+        };
+        transaction.onabort = () => {
+          reject(transaction.error);
+        };
+      });
+    } finally {
+      database.close();
+    }
+  }
+
+  async workspaceRecordRevision(workspaceId: string): Promise<number | undefined> {
+    if (this.kind === 'sqlite') {
+      const sqlite = this.#sqlite;
+      if (sqlite === undefined) {
+        throw new Error('The sqlite conformance adapter is not open.');
+      }
+      const row = await sqlite.driver.get<{ revision: number }>(
+        'SELECT revision FROM workspaces WHERE workspace_id = ?',
+        [workspaceId],
+      );
+      return row?.revision;
+    }
+    const idb = this.#idb;
+    if (idb === undefined) {
+      throw new Error('The indexeddb conformance adapter is not open.');
+    }
+    const database = await openRawDatabase(idb.factory, idb.name);
+    try {
+      const record = await requestResult(
+        database.transaction('workspaces', 'readonly').objectStore('workspaces').get(workspaceId),
+      );
+      return (record as { revision?: number } | undefined)?.revision;
+    } finally {
+      database.close();
+    }
+  }
+
   async openNewerRevision(): Promise<NewerRevisionRefusal> {
     await this.close();
 
@@ -715,6 +857,311 @@ class ConformanceStoreAdapter implements StoreAdapter {
     }
     const stored = await readIdbRevision(factory, name);
     return { error, storedRevision: stored.revision, storedVersion: stored.version };
+  }
+
+  async inspectRawAttachmentStorage(): Promise<{
+    readonly manifests: readonly Record<string, unknown>[];
+    readonly records: readonly Record<string, unknown>[];
+    readonly blobs: readonly Record<string, unknown>[];
+  }> {
+    if (this.kind === 'sqlite') {
+      const sqlite = this.#sqlite;
+      if (sqlite === undefined) {
+        throw new Error('The sqlite conformance adapter is not open.');
+      }
+      const manifests = await sqlite.driver.all<Record<string, unknown>>(
+        'SELECT * FROM attachment_manifests',
+      );
+      const records = await sqlite.driver.all<Record<string, unknown>>(
+        'SELECT * FROM attachment_records',
+      );
+      const blobs = await sqlite.driver.all<Record<string, unknown>>(
+        'SELECT * FROM attachment_blobs',
+      );
+      return { manifests, records, blobs };
+    }
+    const idb = this.#idb;
+    if (idb === undefined) {
+      throw new Error('The indexeddb conformance adapter is not open.');
+    }
+    const database = await openRawDatabase(idb.factory, idb.name);
+    try {
+      const read = async (storeName: string): Promise<Record<string, unknown>[]> => {
+        const transaction = database.transaction(storeName, 'readonly');
+        return (await requestResult(transaction.objectStore(storeName).getAll())) as Record<
+          string,
+          unknown
+        >[];
+      };
+      return {
+        manifests: await read('attachment_manifests'),
+        records: await read('attachment_records'),
+        blobs: await read('attachment_blobs'),
+      };
+    } finally {
+      database.close();
+    }
+  }
+
+  async seedOrphanAttachmentSet(
+    workspaceId: string,
+    sessionId: string,
+    attachmentId: string,
+  ): Promise<void> {
+    if (this.kind === 'sqlite') {
+      const sqlite = this.#sqlite;
+      if (sqlite === undefined) {
+        throw new Error('The sqlite conformance adapter is not open.');
+      }
+      await sqlite.driver.run(
+        'INSERT INTO attachment_manifests(workspace_id, session_id, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?, ?)',
+        [workspaceId, sessionId, new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3]), 1],
+      );
+      await sqlite.driver.run(
+        'INSERT INTO attachment_records(workspace_id, session_id, attachment_id, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?, ?, ?)',
+        [
+          workspaceId,
+          sessionId,
+          attachmentId,
+          new Uint8Array([4]),
+          new Uint8Array([5]),
+          new Uint8Array([6]),
+          1,
+        ],
+      );
+      await sqlite.driver.run(
+        'INSERT INTO attachment_blobs(workspace_id, session_id, attachment_id, variant, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          workspaceId,
+          sessionId,
+          attachmentId,
+          'original',
+          new Uint8Array([7]),
+          new Uint8Array([8]),
+          new Uint8Array([9]),
+          1,
+        ],
+      );
+      return;
+    }
+    const idb = this.#idb;
+    if (idb === undefined) {
+      throw new Error('The indexeddb conformance adapter is not open.');
+    }
+    const database = await openRawDatabase(idb.factory, idb.name);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction(
+          ['attachment_manifests', 'attachment_records', 'attachment_blobs'],
+          'readwrite',
+        );
+        transaction.objectStore('attachment_manifests').put({
+          workspace_id: workspaceId,
+          session_id: sessionId,
+          nonce: new Uint8Array([1]),
+          ciphertext: new Uint8Array([2]),
+          tag: new Uint8Array([3]),
+          revision: 1,
+        });
+        transaction.objectStore('attachment_records').put({
+          workspace_id: workspaceId,
+          session_id: sessionId,
+          attachment_id: attachmentId,
+          nonce: new Uint8Array([4]),
+          ciphertext: new Uint8Array([5]),
+          tag: new Uint8Array([6]),
+          revision: 1,
+        });
+        transaction.objectStore('attachment_blobs').put({
+          workspace_id: workspaceId,
+          session_id: sessionId,
+          attachment_id: attachmentId,
+          variant: 'original',
+          nonce: new Uint8Array([7]),
+          ciphertext: new Uint8Array([8]),
+          tag: new Uint8Array([9]),
+          revision: 1,
+        });
+        transaction.oncomplete = () => {
+          resolve();
+        };
+        transaction.onerror = () => {
+          reject(transaction.error);
+        };
+        transaction.onabort = () => {
+          reject(transaction.error);
+        };
+      });
+    } finally {
+      database.close();
+    }
+  }
+
+  async copyAttachmentRecordAndBlob(
+    from: readonly [string, string, string],
+    to: readonly [string, string, string],
+  ): Promise<void> {
+    if (this.kind === 'sqlite') {
+      const sqlite = this.#sqlite;
+      if (sqlite === undefined) {
+        throw new Error('The sqlite conformance adapter is not open.');
+      }
+      const record = await sqlite.driver.get<{
+        nonce: Uint8Array;
+        ciphertext: Uint8Array;
+        tag: Uint8Array;
+        revision: number;
+      }>(
+        'SELECT nonce, ciphertext, tag, revision FROM attachment_records WHERE workspace_id = ? AND session_id = ? AND attachment_id = ?',
+        [...from],
+      );
+      const blob = await sqlite.driver.get<{
+        nonce: Uint8Array;
+        ciphertext: Uint8Array;
+        tag: Uint8Array;
+        revision: number;
+      }>(
+        "SELECT nonce, ciphertext, tag, revision FROM attachment_blobs WHERE workspace_id = ? AND session_id = ? AND attachment_id = ? AND variant = 'original'",
+        [...from],
+      );
+      if (record === undefined || blob === undefined) {
+        throw new Error('The source attachment rows are missing.');
+      }
+      await sqlite.driver.run(
+        'INSERT INTO attachment_records(workspace_id, session_id, attachment_id, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?, ?, ?)',
+        [to[0], to[1], to[2], record.nonce, record.ciphertext, record.tag, record.revision],
+      );
+      await sqlite.driver.run(
+        'INSERT INTO attachment_blobs(workspace_id, session_id, attachment_id, variant, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+        [to[0], to[1], to[2], 'original', blob.nonce, blob.ciphertext, blob.tag, blob.revision],
+      );
+      return;
+    }
+    const idb = this.#idb;
+    if (idb === undefined) {
+      throw new Error('The indexeddb conformance adapter is not open.');
+    }
+    const database = await openRawDatabase(idb.factory, idb.name);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction(
+          ['attachment_records', 'attachment_blobs'],
+          'readwrite',
+        );
+        const records = transaction.objectStore('attachment_records');
+        const blobs = transaction.objectStore('attachment_blobs');
+        const recordRequest = records.get([...from]);
+        recordRequest.onsuccess = () => {
+          const record = recordRequest.result as Record<string, unknown>;
+          records.put({ ...record, workspace_id: to[0], session_id: to[1], attachment_id: to[2] });
+          const blobRequest = blobs.get([...from, 'original']);
+          blobRequest.onsuccess = () => {
+            const blob = blobRequest.result as Record<string, unknown>;
+            blobs.put({
+              ...blob,
+              workspace_id: to[0],
+              session_id: to[1],
+              attachment_id: to[2],
+            });
+          };
+        };
+        transaction.oncomplete = () => {
+          resolve();
+        };
+        transaction.onerror = () => {
+          reject(transaction.error);
+        };
+        transaction.onabort = () => {
+          reject(transaction.error);
+        };
+      });
+    } finally {
+      database.close();
+    }
+  }
+
+  async inspectRawSearchAuditStorage(): Promise<readonly Record<string, unknown>[]> {
+    if (this.kind === 'sqlite') {
+      const sqlite = this.#sqlite;
+      if (sqlite === undefined) {
+        throw new Error('The sqlite conformance adapter is not open.');
+      }
+      return sqlite.driver.all<Record<string, unknown>>('SELECT * FROM search_audits');
+    }
+    const idb = this.#idb;
+    if (idb === undefined) {
+      throw new Error('The indexeddb conformance adapter is not open.');
+    }
+    const database = await openRawDatabase(idb.factory, idb.name);
+    try {
+      const transaction = database.transaction('search_audits', 'readonly');
+      return (await requestResult(transaction.objectStore('search_audits').getAll())) as Record<
+        string,
+        unknown
+      >[];
+    } finally {
+      database.close();
+    }
+  }
+
+  async copySearchAuditRecord(
+    from: readonly [string, string, string],
+    to: readonly [string, string, string],
+  ): Promise<void> {
+    if (this.kind === 'sqlite') {
+      const sqlite = this.#sqlite;
+      if (sqlite === undefined) {
+        throw new Error('The sqlite conformance adapter is not open.');
+      }
+      const row = await sqlite.driver.get<{
+        nonce: Uint8Array;
+        ciphertext: Uint8Array;
+        tag: Uint8Array;
+        revision: number;
+      }>(
+        'SELECT nonce, ciphertext, tag, revision FROM search_audits WHERE workspace_id = ? AND session_id = ? AND turn_ref = ?',
+        [...from],
+      );
+      if (row === undefined) {
+        throw new Error('The source search-audit row is missing.');
+      }
+      await sqlite.driver.run(
+        'INSERT INTO search_audits(workspace_id, session_id, turn_ref, nonce, ciphertext, tag, revision) VALUES(?, ?, ?, ?, ?, ?, ?)',
+        [to[0], to[1], to[2], row.nonce, row.ciphertext, row.tag, row.revision],
+      );
+      return;
+    }
+    const idb = this.#idb;
+    if (idb === undefined) {
+      throw new Error('The indexeddb conformance adapter is not open.');
+    }
+    const database = await openRawDatabase(idb.factory, idb.name);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction(['search_audits'], 'readwrite');
+        const store = transaction.objectStore('search_audits');
+        const request = store.get([...from]);
+        request.onsuccess = () => {
+          store.put({
+            ...(request.result as Record<string, unknown>),
+            workspace_id: to[0],
+            session_id: to[1],
+            turn_ref: to[2],
+          });
+        };
+        transaction.oncomplete = () => {
+          resolve();
+        };
+        transaction.onerror = () => {
+          reject(transaction.error);
+        };
+        transaction.onabort = () => {
+          reject(transaction.error);
+        };
+      });
+    } finally {
+      database.close();
+    }
   }
 
   async readRevision(): Promise<number> {
@@ -798,13 +1245,31 @@ const T2 = '2026-01-01T00:01:00.000Z';
 const T3 = '2026-01-01T00:02:00.000Z';
 const T4 = '2026-01-01T00:03:00.000Z';
 
+const DEFAULT_PROJECT_ID = '44444444-4444-4444-8444-444444444444';
+const SECOND_PROJECT_ID = '55555555-5555-4555-8555-555555555555';
+const LEGACY_PROJECT_ID = '66666666-6666-4666-8666-666666666666';
+
+function project(name: string, id: string = DEFAULT_PROJECT_ID, archived = false): JsonRecord {
+  return {
+    id,
+    name,
+    archived,
+    instructions: { agentsMd: null, notes: null },
+  };
+}
+
+type JsonRecord = Record<string, unknown>;
+
 function workspaceDocument(id: string, overrides: Record<string, unknown> = {}): WorkspaceDocument {
   const result = parseWorkspaceDocument({
-    schemaVersion: 1,
+    schemaVersion: 2,
     workspace_id: id,
     name: 'Conformance workspace',
     instructions: { agentsMd: 'Conformance agents', notes: 'Conformance notes' },
     systemPrompt: 'Conformance system prompt',
+    projects: [project('My chats')],
+    defaultProjectId: DEFAULT_PROJECT_ID,
+    lastActiveProjectId: DEFAULT_PROJECT_ID,
     ...overrides,
   });
   if (!result.ok) {
@@ -920,6 +1385,7 @@ export function runStoreConformance(label: string, createAdapter: () => StoreAda
         title: first.title,
         updatedAt: T1,
         archived: false,
+        projectId: document.defaultProjectId,
       });
 
       const renamedSession = await adapter.sessions.renameSession({
@@ -970,6 +1436,238 @@ export function runStoreConformance(label: string, createAdapter: () => StoreAda
       await adapter.workspaces.delete(WORKSPACE_A, current.revision);
       await expect(adapter.workspaces.get(WORKSPACE_A)).rejects.toBeInstanceOf(NotFound);
       expect(await adapter.workspaces.list()).toEqual([]);
+    });
+
+    it('records the canonical last destination on create and append without changing payload bytes', async () => {
+      const workspace = workspaceDocument(WORKSPACE_A);
+      await adapter.workspaces.create(workspace);
+      const firstPath = JSON.stringify([
+        'https://home.example.org/v1',
+        'openai-completions',
+        'custom-openai',
+        null,
+      ]);
+      const secondPath = JSON.stringify([
+        'https://paid.example.org/v1',
+        'openai-completions',
+        'custom-openai',
+        null,
+      ]);
+      const first = sessionPayload(WORKSPACE_A, SESSION_A, T1);
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        payload: first.text,
+        now: T1,
+        destination: firstPath,
+      });
+      expect((await indexEntry(adapter, WORKSPACE_A, SESSION_A))?.lastDestination).toBe(firstPath);
+
+      const second = sessionPayload(WORKSPACE_A, SESSION_A, T1, [
+        { role: 'user', text: 'hello', now: T2 },
+      ]);
+      await adapter.sessions.appendMessage({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        expectedRevision: 1,
+        now: T2,
+        payload: second.text,
+        destination: secondPath,
+      });
+      expect((await indexEntry(adapter, WORKSPACE_A, SESSION_A))?.lastDestination).toBe(secondPath);
+      expect((await adapter.sessions.getSession(WORKSPACE_A, SESSION_A)).payload).toBe(second.text);
+
+      const current = await adapter.workspaces.get(WORKSPACE_A);
+      await adapter.workspaces.delete(WORKSPACE_A, current.revision);
+    });
+
+    it('persists and restores session model/thinking change entries across both restarts', async () => {
+      await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+      let payload = createSessionPayload({
+        sessionId: SESSION_A,
+        workspaceId: WORKSPACE_A,
+        createdAt: T1,
+      });
+      payload = appendMessage(payload, { role: 'user', text: 'choose native thinking', now: T1 });
+      payload = appendModelChange(payload, {
+        provider: 'provider-a',
+        modelId: 'vendor/model',
+        now: T2,
+      });
+      payload = appendThinkingLevelChange(payload, { thinkingLevel: 'xhigh', now: T2 });
+      const encoded = encodeSessionPayload(payload);
+      if (!encoded.ok) throw new Error('invalid change payload');
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        payload: encoded.value,
+        now: T1,
+      });
+      for (const mode of ['warm', 'cold'] as const) {
+        await adapter.restart(mode);
+        const stored = await adapter.sessions.getSession(WORKSPACE_A, SESSION_A);
+        expect(stored.payload).toBe(encoded.value);
+        const decoded = decodeSessionPayload(stored.payload);
+        if (!decoded.ok) throw new Error('decoded change payload invalid');
+        expect(sessionModelSelection(decoded.value)).toMatchObject({
+          model: { provider: 'provider-a', model: 'vendor/model' },
+          thinking: { enabled: true, level: 'xhigh' },
+        });
+      }
+    });
+
+    it('keeps context out of titles and preserves renames through a real chat payload (1.4)', async () => {
+      const workspace = workspaceDocument(WORKSPACE_A);
+      await adapter.workspaces.create(workspace);
+
+      const chat = createChatSession({
+        workspace,
+        catalog: UNCONFIGURED_PROVIDER_CATALOG,
+        useCaseId: 'researcher',
+        sessionId: SESSION_A,
+        createdAt: T1,
+        memory: {
+          text: '<<<MEMORY_DATA>>>\nremembered context\n<<<END_MEMORY_DATA>>>',
+          included: 1,
+          bytes: 64,
+          truncated: false,
+          unreadable: 0,
+        },
+      });
+      const encoded = encodeSessionPayload(chat.payload);
+      if (!encoded.ok) {
+        throw new Error('chat payload did not encode');
+      }
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        payload: encoded.value,
+        now: T1,
+      });
+
+      // Notes and memory are stored context entries, not user-authored turns.
+      expect((await indexEntry(adapter, WORKSPACE_A, SESSION_A))?.title).toBe(
+        SESSION_TITLE_FALLBACK,
+      );
+      const stored = await adapter.sessions.getSession(WORKSPACE_A, SESSION_A);
+      expect(stored.payload).toBe(encoded.value);
+      const decoded = decodeSessionPayload(stored.payload);
+      if (!decoded.ok) {
+        throw new Error('stored payload did not decode');
+      }
+      expect(sessionContextEntryIds(decoded.value)).toHaveLength(2);
+      expect(sessionAssistantIdentity(decoded.value)).toEqual({ id: 'researcher', version: 1 });
+
+      // A person typing the context delimiter is still an ordinary authored turn.
+      const typedText = `${WORKSPACE_DATA_BEGIN} my own notes`;
+      const typedPayload = appendMessage(decoded.value, {
+        role: 'user',
+        text: typedText,
+        now: T2,
+      });
+      const typedEncoded = encodeSessionPayload(typedPayload);
+      if (!typedEncoded.ok) {
+        throw new Error('typed payload did not encode');
+      }
+      await adapter.sessions.appendMessage({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        expectedRevision: 1,
+        now: T2,
+        payload: typedEncoded.value,
+      });
+      expect((await indexEntry(adapter, WORKSPACE_A, SESSION_A))?.title).toBe(typedText);
+
+      await adapter.sessions.renameSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        expectedRevision: 2,
+        now: T3,
+        title: 'Manual family chat',
+      });
+      const withReply = appendMessage(typedPayload, {
+        role: 'assistant',
+        text: 'A bounded reply',
+        now: T4,
+      });
+      const replyEncoded = encodeSessionPayload(withReply);
+      if (!replyEncoded.ok) {
+        throw new Error('reply payload did not encode');
+      }
+      await adapter.sessions.appendMessage({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        expectedRevision: 3,
+        now: T4,
+        payload: replyEncoded.value,
+      });
+      expect((await indexEntry(adapter, WORKSPACE_A, SESSION_A))?.title).toBe('Manual family chat');
+    });
+
+    it('reads legacy payloads and refuses newer or malformed session metadata (1.4)', async () => {
+      await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+
+      const legacy = sessionPayload(WORKSPACE_A, SESSION_A, T1, [
+        { role: 'user', text: 'Legacy title', now: T1 },
+      ]);
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        payload: legacy.text,
+        now: T1,
+      });
+      expect((await indexEntry(adapter, WORKSPACE_A, SESSION_A))?.title).toBe('Legacy title');
+
+      const base = createSessionPayload({
+        sessionId: SESSION_B,
+        workspaceId: WORKSPACE_A,
+        createdAt: T1,
+      });
+      const newerHeader = {
+        ...base.header,
+        piMobile: {
+          schemaVersion: 2,
+          contextEntryIds: [],
+          assistant: { id: 'general', version: 1 },
+        },
+      } as typeof base.header;
+      const newer = encodeSessionPayload({ header: newerHeader, entries: [] });
+      if (!newer.ok) {
+        throw new Error('newer metadata payload did not encode');
+      }
+      await expect(
+        adapter.sessions.createSession({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_B,
+          payload: newer.value,
+          now: T1,
+        }),
+      ).rejects.toThrow(/metadata/i);
+      await expect(adapter.sessions.getSession(WORKSPACE_A, SESSION_B)).rejects.toBeInstanceOf(
+        NotFound,
+      );
+
+      const badHeader = {
+        ...base.header,
+        piMobile: {
+          schemaVersion: 1,
+          contextEntryIds: [],
+          assistant: { id: 'general', version: 1 },
+          injected: true,
+        },
+      } as typeof base.header;
+      const malformed = encodeSessionPayload({ header: badHeader, entries: [] });
+      if (!malformed.ok) {
+        throw new Error('malformed metadata payload did not encode');
+      }
+      await expect(
+        adapter.sessions.createSession({
+          workspaceId: WORKSPACE_A,
+          sessionId: 'session-metadata-bad',
+          payload: malformed.value,
+          now: T1,
+        }),
+      ).rejects.toThrow(/metadata/i);
     });
 
     it('orders the session index by updatedAt DESC then id ASC', async () => {
@@ -1426,6 +2124,487 @@ export function runStoreConformance(label: string, createAdapter: () => StoreAda
       }
     });
 
+    it('stores project metadata with exactly one membership per session and optimistic revisions', async () => {
+      const document = workspaceDocument(WORKSPACE_A, {
+        projects: [
+          project('My chats', DEFAULT_PROJECT_ID),
+          project('School', SECOND_PROJECT_ID, false),
+          project('School', '77777777-7777-4777-8777-777777777777', true),
+        ],
+        lastActiveProjectId: SECOND_PROJECT_ID,
+      });
+      const created = await adapter.workspaces.create(document);
+      expect(created.document.projects).toHaveLength(3);
+      expect(created.document.projects.map((entry) => entry.name)).toEqual([
+        'My chats',
+        'School',
+        'School',
+      ]);
+      expect(created.document.projects[2]?.archived).toBe(true);
+      expect(created.document.lastActiveProjectId).toBe(SECOND_PROJECT_ID);
+
+      const defaultSession = sessionPayload(WORKSPACE_A, SESSION_A, T1, [
+        { role: 'user', text: 'Default project chat', now: T1 },
+      ]);
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        payload: defaultSession.text,
+        now: T1,
+      });
+      const schoolSession = sessionPayload(WORKSPACE_A, SESSION_B, T2, [
+        { role: 'user', text: 'School project chat', now: T2 },
+      ]);
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_B,
+        payload: schoolSession.text,
+        now: T2,
+        projectId: SECOND_PROJECT_ID,
+      });
+      await adapter.sessions.setSessionArchived({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        expectedRevision: 1,
+        now: T3,
+        archived: true,
+      });
+
+      const stored = await adapter.workspaces.get(WORKSPACE_A);
+      expect(stored.document.sessionIndex.map((entry) => entry.id)).toEqual([SESSION_A, SESSION_B]);
+      expect(stored.document.sessionIndex.map((entry) => entry.projectId)).toEqual([
+        DEFAULT_PROJECT_ID,
+        SECOND_PROJECT_ID,
+      ]);
+      expect(stored.document.sessionIndex[0]?.archived).toBe(true);
+
+      // Stale project metadata writes fail with Conflict and preserve the row.
+      await expect(
+        adapter.workspaces.update(
+          {
+            ...stored.document,
+            lastActiveProjectId: DEFAULT_PROJECT_ID,
+          },
+          created.revision,
+        ),
+      ).rejects.toBeInstanceOf(Conflict);
+      expect((await adapter.workspaces.get(WORKSPACE_A)).document.lastActiveProjectId).toBe(
+        SECOND_PROJECT_ID,
+      );
+
+      // A valid project update persists atomically against the current revision.
+      const updated = await adapter.workspaces.update(
+        {
+          ...stored.document,
+          lastActiveProjectId: DEFAULT_PROJECT_ID,
+          projects: stored.document.projects.map((entry) =>
+            entry.id === SECOND_PROJECT_ID ? { ...entry, archived: true } : entry,
+          ),
+        },
+        stored.revision,
+      );
+      expect(updated.revision).toBe(stored.revision + 1);
+      expect(updated.document.lastActiveProjectId).toBe(DEFAULT_PROJECT_ID);
+      expect(
+        updated.document.projects.find((entry) => entry.id === SECOND_PROJECT_ID)?.archived,
+      ).toBe(true);
+
+      // Invalid references and duplicate project ids are refused closed.
+      await expect(
+        adapter.workspaces.update(
+          { ...updated.document, defaultProjectId: '99999999-9999-4999-8999-999999999999' },
+          updated.revision,
+        ),
+      ).rejects.toThrow(/invalid/i);
+      await expect(
+        adapter.workspaces.update(
+          {
+            ...updated.document,
+            projects: [
+              updated.document.projects[0]!,
+              {
+                id: DEFAULT_PROJECT_ID,
+                name: 'Duplicate',
+                archived: false,
+                instructions: { agentsMd: null, notes: null },
+              },
+            ],
+          },
+          updated.revision,
+        ),
+      ).rejects.toThrow(/invalid/i);
+
+      // Multi-workspace isolation: a project id from workspace A is not a valid
+      // destination inside workspace B.
+      await adapter.workspaces.create(workspaceDocument(WORKSPACE_B));
+      const isolatedPayload = sessionPayload(WORKSPACE_B, SESSION_C, T4);
+      await expect(
+        adapter.sessions.createSession({
+          workspaceId: WORKSPACE_B,
+          sessionId: SESSION_C,
+          payload: isolatedPayload.text,
+          now: T4,
+          projectId: SECOND_PROJECT_ID,
+        }),
+      ).rejects.toThrow(/project destination/i);
+      expect((await adapter.workspaces.get(WORKSPACE_B)).document.sessionIndex).toEqual([]);
+    });
+
+    it('filters session pages by project membership and archived state', async () => {
+      const document = workspaceDocument(WORKSPACE_A, {
+        projects: [project('My chats'), project('School', SECOND_PROJECT_ID)],
+        lastActiveProjectId: SECOND_PROJECT_ID,
+      });
+      await adapter.workspaces.create(document);
+      const first = sessionPayload(WORKSPACE_A, SESSION_A, T1);
+      const second = sessionPayload(WORKSPACE_A, SESSION_B, T2);
+      const third = sessionPayload(WORKSPACE_A, SESSION_C, T3);
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        payload: first.text,
+        now: T1,
+      });
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_B,
+        payload: second.text,
+        now: T2,
+        projectId: SECOND_PROJECT_ID,
+      });
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_C,
+        payload: third.text,
+        now: T3,
+        projectId: SECOND_PROJECT_ID,
+      });
+      await adapter.sessions.setSessionArchived({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_C,
+        expectedRevision: 1,
+        now: T4,
+        archived: true,
+      });
+
+      const firstProject = await adapter.sessions.listSessionsPage(WORKSPACE_A, {
+        offset: 0,
+        limit: 10,
+        projectId: DEFAULT_PROJECT_ID,
+      });
+      expect(firstProject.items.map((entry) => entry.id)).toEqual([SESSION_A]);
+      expect(firstProject.total).toBe(1);
+      expect(firstProject.hasMore).toBe(false);
+
+      const secondProject = await adapter.sessions.listSessionsPage(WORKSPACE_A, {
+        offset: 0,
+        limit: 10,
+        projectId: SECOND_PROJECT_ID,
+      });
+      expect(secondProject.items.map((entry) => entry.id)).toEqual([SESSION_C, SESSION_B]);
+      expect(secondProject.total).toBe(2);
+
+      const activeOnly = await adapter.sessions.listSessionsPage(WORKSPACE_A, {
+        offset: 0,
+        limit: 10,
+        projectId: SECOND_PROJECT_ID,
+        includeArchived: false,
+      });
+      expect(activeOnly.items.map((entry) => entry.id)).toEqual([SESSION_B]);
+      expect(activeOnly.total).toBe(1);
+    });
+
+    it('moves a session between projects without changing its payload bytes or session revision', async () => {
+      await adapter.workspaces.create(
+        workspaceDocument(WORKSPACE_A, {
+          projects: [project('My chats'), project('School', SECOND_PROJECT_ID)],
+        }),
+      );
+      const payload = sessionPayload(WORKSPACE_A, SESSION_A, T1, [
+        { role: 'user', text: 'Keep my payload', now: T1 },
+      ]);
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        payload: payload.text,
+        now: T1,
+      });
+      const beforeSession = await adapter.sessions.getSession(WORKSPACE_A, SESSION_A);
+      const beforeWorkspace = await adapter.workspaces.get(WORKSPACE_A);
+      const moved = moveSession(beforeWorkspace.document, {
+        sessionId: SESSION_A,
+        destinationProjectId: SECOND_PROJECT_ID,
+      });
+      if (!moved.ok) {
+        throw new Error('expected move to succeed');
+      }
+      const updated = await adapter.workspaces.update(moved.document, beforeWorkspace.revision);
+      expect(updated.revision).toBe(beforeWorkspace.revision + 1);
+
+      const afterSession = await adapter.sessions.getSession(WORKSPACE_A, SESSION_A);
+      expect(afterSession.payload).toBe(beforeSession.payload);
+      expect(afterSession.revision).toBe(beforeSession.revision);
+      expect((await indexEntry(adapter, WORKSPACE_A, SESSION_A))?.projectId).toBe(
+        SECOND_PROJECT_ID,
+      );
+      const source = await adapter.sessions.listSessionsPage(WORKSPACE_A, {
+        offset: 0,
+        limit: 10,
+        projectId: DEFAULT_PROJECT_ID,
+      });
+      expect(source.items).toEqual([]);
+      const destination = await adapter.sessions.listSessionsPage(WORKSPACE_A, {
+        offset: 0,
+        limit: 10,
+        projectId: SECOND_PROJECT_ID,
+      });
+      expect(destination.items.map((entry) => entry.id)).toEqual([SESSION_A]);
+    });
+
+    it('atomically deletes a project and its contained sessions with rollback on stale or invalid input', async () => {
+      await adapter.workspaces.create(
+        workspaceDocument(WORKSPACE_A, {
+          projects: [project('My chats'), project('School', SECOND_PROJECT_ID)],
+        }),
+      );
+      const kept = sessionPayload(WORKSPACE_A, SESSION_A, T1);
+      const removed = sessionPayload(WORKSPACE_A, SESSION_B, T2);
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        payload: kept.text,
+        now: T1,
+      });
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_B,
+        payload: removed.text,
+        now: T2,
+        projectId: SECOND_PROJECT_ID,
+      });
+      const beforeWorkspace = await adapter.workspaces.get(WORKSPACE_A);
+      const deleted = deleteProject(beforeWorkspace.document, {
+        projectId: SECOND_PROJECT_ID,
+        sessions: { kind: 'delete' },
+      });
+      if (!deleted.ok) {
+        throw new Error('expected project deletion to succeed');
+      }
+      expect(deleted.deletedSessionIds).toEqual([SESSION_B]);
+
+      // Stale expected revision is a Conflict and leaves everything intact.
+      await expect(
+        adapter.workspaces.updateWithSessionDeletions(
+          deleted.document,
+          beforeWorkspace.revision - 1,
+          deleted.deletedSessionIds,
+        ),
+      ).rejects.toBeInstanceOf(Conflict);
+      expect(await adapter.sessions.getSession(WORKSPACE_A, SESSION_B)).toEqual({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_B,
+        payload: removed.text,
+        revision: 1,
+      });
+      expect((await adapter.workspaces.get(WORKSPACE_A)).document.projects).toHaveLength(2);
+
+      // A missing session id rolls back the workspace update too.
+      await expect(
+        adapter.workspaces.updateWithSessionDeletions(deleted.document, beforeWorkspace.revision, [
+          '99999999-9999-4999-8999-999999999999',
+        ]),
+      ).rejects.toBeInstanceOf(NotFound);
+      expect((await adapter.workspaces.get(WORKSPACE_A)).revision).toBe(beforeWorkspace.revision);
+      expect((await adapter.workspaces.get(WORKSPACE_A)).document.projects).toHaveLength(2);
+
+      // The next document must already exclude every deleted session.
+      await expect(
+        adapter.workspaces.updateWithSessionDeletions(
+          beforeWorkspace.document,
+          beforeWorkspace.revision,
+          [SESSION_B],
+        ),
+      ).rejects.toThrow(/still lists/);
+
+      const updated = await adapter.workspaces.updateWithSessionDeletions(
+        deleted.document,
+        beforeWorkspace.revision,
+        deleted.deletedSessionIds,
+      );
+      expect(updated.revision).toBe(beforeWorkspace.revision + 1);
+      expect(updated.document.projects.map((entry) => entry.id)).toEqual([DEFAULT_PROJECT_ID]);
+      await expect(adapter.sessions.getSession(WORKSPACE_A, SESSION_B)).rejects.toBeInstanceOf(
+        NotFound,
+      );
+      expect((await adapter.sessions.getSession(WORKSPACE_A, SESSION_A)).payload).toBe(kept.text);
+      expect((await adapter.sessions.listSessions(WORKSPACE_A)).map((entry) => entry.id)).toEqual([
+        SESSION_A,
+      ]);
+    });
+
+    it('migrates a shipped pre-project workspace once, preserving sessions and Pi payloads', async () => {
+      const workspace = workspaceDocument(WORKSPACE_A);
+      await adapter.workspaces.create(workspace);
+      const first = sessionPayload(WORKSPACE_A, SESSION_A, T1, [
+        { role: 'user', text: 'Legacy first chat', now: T1 },
+      ]);
+      const second = sessionPayload(WORKSPACE_A, SESSION_B, T2, [
+        { role: 'user', text: 'Legacy second chat', now: T2 },
+      ]);
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        payload: first.text,
+        now: T1,
+      });
+      await adapter.sessions.createSession({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_B,
+        payload: second.text,
+        now: T2,
+      });
+      await adapter.sessions.setSessionArchived({
+        workspaceId: WORKSPACE_A,
+        sessionId: SESSION_A,
+        expectedRevision: 1,
+        now: T3,
+        archived: true,
+      });
+      const beforePayload = (await adapter.sessions.getSession(WORKSPACE_A, SESSION_A)).payload;
+
+      const legacy = {
+        schemaVersion: 1,
+        workspace_id: WORKSPACE_A,
+        name: 'Legacy project-less workspace',
+        icon: 'legacy-icon',
+        source: { kind: 'manual', location: 'pi-mobile://conformance/legacy' },
+        provider: 'provider-a',
+        model: { provider: 'provider-a', model: 'model-a' },
+        profile: 'general',
+        thinking: { enabled: true, level: 'low' },
+        useCase: 'general',
+        fallbackModels: [],
+        systemPrompt: 'Legacy prompt',
+        instructions: { agentsMd: 'Legacy agents', notes: 'Legacy notes' },
+        memoryScope: 'workspace',
+        memory: 'workspace',
+        trust: 'trusted',
+        policy: { allowGlobalMemory: true, tools: null, preprocessing: null },
+        sessionIndex: [
+          {
+            id: SESSION_A,
+            title: 'Manual legacy title',
+            updatedAt: T3,
+            archived: true,
+          },
+          {
+            id: SESSION_B,
+            title: second.title,
+            updatedAt: T2,
+            archived: false,
+          },
+        ],
+      };
+      await adapter.seedRawWorkspace(legacy, 1);
+
+      const migrated = await adapter.workspaces.get(WORKSPACE_A);
+      expect(migrated.revision).toBe(2);
+      const expectedProjectId =
+        adapter.kind === 'sqlite' || adapter.kind === 'indexeddb' ? LEGACY_PROJECT_ID : '';
+      expect(migrated.document.schemaVersion).toBe(2);
+      expect(migrated.document.projects).toEqual([
+        {
+          id: expectedProjectId,
+          name: 'My chats',
+          archived: false,
+          instructions: { agentsMd: null, notes: null },
+        },
+      ]);
+      expect(migrated.document.defaultProjectId).toBe(expectedProjectId);
+      expect(migrated.document.lastActiveProjectId).toBe(expectedProjectId);
+      expect(migrated.document.name).toBe('Legacy project-less workspace');
+      expect(migrated.document.icon).toBe('legacy-icon');
+      expect(migrated.document.source).toEqual({
+        kind: 'manual',
+        location: 'pi-mobile://conformance/legacy',
+      });
+      expect(migrated.document.provider).toBe('provider-a');
+      expect(migrated.document.model).toEqual({ provider: 'provider-a', model: 'model-a' });
+      expect(migrated.document.systemPrompt).toBe('Legacy prompt');
+      expect(migrated.document.instructions).toEqual({
+        agentsMd: 'Legacy agents',
+        notes: 'Legacy notes',
+      });
+      expect(migrated.document.trust).toBe('trusted');
+      expect(migrated.document.memoryScope).toBe('workspace');
+      expect(migrated.document.memory).toBe('workspace');
+      expect(migrated.document.policy.allowGlobalMemory).toBe(true);
+      expect(migrated.document.sessionIndex).toEqual([
+        {
+          id: SESSION_A,
+          title: 'Manual legacy title',
+          updatedAt: T3,
+          archived: true,
+          projectId: expectedProjectId,
+        },
+        {
+          id: SESSION_B,
+          title: second.title,
+          updatedAt: T2,
+          archived: false,
+          projectId: expectedProjectId,
+        },
+      ]);
+      // Session payload bytes are untouched by the workspace migration.
+      expect((await adapter.sessions.getSession(WORKSPACE_A, SESSION_A)).payload).toBe(
+        beforePayload,
+      );
+      expect((await adapter.sessions.getSession(WORKSPACE_A, SESSION_B)).payload).toBe(second.text);
+
+      // Second read is idempotent: no second project and no further revision.
+      const again = await adapter.workspaces.get(WORKSPACE_A);
+      expect(again).toEqual(migrated);
+      expect(again.document.projects).toHaveLength(1);
+
+      // Restart keeps the exact same migration result.
+      await adapter.restart('warm');
+      expect(await adapter.workspaces.get(WORKSPACE_A)).toEqual(migrated);
+    });
+
+    it('refuses newer or invalid workspace documents and recovers from a failed legacy upgrade', async () => {
+      const future = {
+        schemaVersion: 3,
+        workspace_id: WORKSPACE_A,
+        name: 'Future workspace',
+      };
+      await adapter.seedRawWorkspace(future, 1);
+      await expect(adapter.workspaces.get(WORKSPACE_A)).rejects.toThrow(/invalid/i);
+      expect(await adapter.workspaceRecordRevision(WORKSPACE_A)).toBe(1);
+
+      const invalidLegacy = {
+        schemaVersion: 1,
+        workspace_id: 'not-a-uuid',
+        name: 'Broken legacy workspace',
+      };
+      await adapter.seedRawWorkspace(invalidLegacy, 1);
+      await expect(adapter.workspaces.get('not-a-uuid')).rejects.toThrow(/invalid/i);
+      expect(await adapter.workspaceRecordRevision('not-a-uuid')).toBe(1);
+
+      // Replacing the failed record with valid legacy data recovers cleanly.
+      const validLegacy = {
+        schemaVersion: 1,
+        workspace_id: WORKSPACE_A,
+        name: 'Recovered legacy workspace',
+        sessionIndex: [],
+      };
+      await adapter.seedRawWorkspace(validLegacy, 1);
+      const recovered = await adapter.workspaces.get(WORKSPACE_A);
+      expect(recovered.document.schemaVersion).toBe(2);
+      expect(recovered.document.projects.map((entry) => entry.name)).toEqual(['My chats']);
+      expect(recovered.document.defaultProjectId).toBe(LEGACY_PROJECT_ID);
+      expect(recovered.revision).toBe(2);
+    });
+
     describe('memory repository', () => {
       const MEMORY_A = 'memory-a';
       const MEMORY_B = 'memory-b';
@@ -1608,6 +2787,873 @@ export function runStoreConformance(label: string, createAdapter: () => StoreAda
         expect(await adapter.memories.listMemoryRefs(WORKSPACE_A)).toEqual([]);
         // Another workspace's records are untouched.
         expect(await adapter.memories.getMemory(kept.ref)).toEqual(kept);
+      });
+    });
+
+    describe('search-audit repository', () => {
+      function auditEvent(
+        sessionRef: string,
+        turnRef: string,
+        patch: Partial<Parameters<typeof buildWebSearchAuditEvent>[0]> = {},
+      ): WebSearchAuditEvent {
+        const event = buildWebSearchAuditEvent({
+          sessionRef,
+          turnRef,
+          providerId: 'provider-audit',
+          timestamp: T1,
+          outcome: 'completed',
+          counts: { toolCalls: 2, sources: 2 },
+          costBucket: 'medium',
+          ...patch,
+        });
+        if (event === null) {
+          throw new Error('invalid audit fixture');
+        }
+        return event;
+      }
+
+      async function setupSessions(): Promise<void> {
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_A));
+        for (const sessionId of [SESSION_A, SESSION_B]) {
+          await adapter.sessions.createSession({
+            workspaceId: WORKSPACE_A,
+            sessionId,
+            payload: sessionPayload(WORKSPACE_A, sessionId, T1).text,
+            now: T1,
+          });
+        }
+      }
+
+      it('appends, lists, validates and survives restarts with only opaque ids and ciphertext', async () => {
+        await setupSessions();
+        const eventA = auditEvent(SESSION_A, 'turn-a');
+        const eventB = auditEvent(SESSION_A, 'turn-b', {
+          outcome: 'no-sources',
+          counts: { toolCalls: 1, sources: 0 },
+          costBucket: 'low',
+        });
+        const stored = await adapter.audits.appendSearchAudit({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          event: eventA,
+        });
+        expect(stored).toEqual({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          event: eventA,
+          revision: 1,
+        });
+        await adapter.audits.appendSearchAudit({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          event: eventB,
+        });
+        await expect(
+          adapter.audits.appendSearchAudit({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            event: eventA,
+          }),
+        ).rejects.toBeInstanceOf(Conflict);
+        await expect(
+          adapter.audits.appendSearchAudit({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            event: { ...eventA, query: 'SECRET-QUERY-MARKER' } as unknown as WebSearchAuditEvent,
+          }),
+        ).rejects.toThrow('The search audit event is invalid.');
+        await expect(
+          adapter.audits.appendSearchAudit({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_B,
+            event: auditEvent(SESSION_A, 'turn-mismatch'),
+          }),
+        ).rejects.toThrow('The search audit event is invalid.');
+
+        const listWorkspace = await adapter.audits.listSearchAudits(WORKSPACE_A);
+        expect(listWorkspace.map((entry) => entry.event)).toEqual([eventA, eventB]);
+        expect(
+          (await adapter.audits.listSearchAudits(WORKSPACE_A, SESSION_A)).map(
+            (entry) => entry.event,
+          ),
+        ).toEqual([eventA, eventB]);
+        expect(await adapter.audits.listSearchAudits(WORKSPACE_A, SESSION_B)).toEqual([]);
+
+        const raw = await adapter.inspectRawSearchAuditStorage();
+        expect(raw).toHaveLength(2);
+        for (const row of raw) {
+          expect(Object.keys(row).sort()).toEqual([
+            'ciphertext',
+            'nonce',
+            'revision',
+            'session_id',
+            'tag',
+            'turn_ref',
+            'workspace_id',
+          ]);
+          const serialized = JSON.stringify(row, (_key, value) =>
+            value instanceof Uint8Array ? Array.from(value) : value,
+          );
+          expect(serialized).not.toContain('provider-audit');
+          expect(serialized).not.toContain('completed');
+          expect(serialized).not.toContain('medium');
+          expect(serialized).not.toContain(T1);
+        }
+
+        await adapter.copySearchAuditRecord(
+          [WORKSPACE_A, SESSION_A, 'turn-a'],
+          [WORKSPACE_A, SESSION_A, 'turn-copied'],
+        );
+        await expect(adapter.audits.listSearchAudits(WORKSPACE_A, SESSION_A)).rejects.toMatchObject(
+          { code: 'RecordAuthenticationFailed' },
+        );
+        // Remove the deliberately rebound copy again through a fresh session
+        // cascade proof in the dedicated case below; this case only proved
+        // AAD binding. Delete the whole test workspace to leave state clean.
+        const current = await adapter.workspaces.get(WORKSPACE_A);
+        await adapter.workspaces.delete(WORKSPACE_A, current.revision);
+      });
+
+      it('removes audits when a session or workspace is deleted and preserves other owners across restart', async () => {
+        await setupSessions();
+        await adapter.audits.appendSearchAudit({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          event: auditEvent(SESSION_A, 'turn-a'),
+        });
+        await adapter.audits.appendSearchAudit({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_B,
+          event: auditEvent(SESSION_B, 'turn-b'),
+        });
+        for (const mode of ['warm', 'cold'] as const) {
+          await adapter.restart(mode);
+          expect((await adapter.audits.listSearchAudits(WORKSPACE_A)).length).toBe(2);
+        }
+        const session = await adapter.sessions.getSession(WORKSPACE_A, SESSION_A);
+        await adapter.sessions.deleteSession({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          expectedRevision: session.revision,
+        });
+        expect(await adapter.audits.listSearchAudits(WORKSPACE_A, SESSION_A)).toEqual([]);
+        expect(await adapter.audits.listSearchAudits(WORKSPACE_A, SESSION_B)).toHaveLength(1);
+
+        const workspace = await adapter.workspaces.get(WORKSPACE_A);
+        await adapter.workspaces.delete(WORKSPACE_A, workspace.revision);
+        expect(await adapter.inspectRawSearchAuditStorage()).toEqual([]);
+      });
+    });
+
+    describe('attachment repository', () => {
+      const ATTACHMENT_RAW_MARKER = 'SECRET-ATTACHMENT-CONTENT-MARKER';
+      const ATTACHMENT_FILENAME_MARKER = 'secret-attachment-report.pdf';
+      const ATTACHMENT_THUMBNAIL_MARKER = 'SECRET-THUMBNAIL-MARKER';
+      const PDF_BYTES = encodeUtf8(
+        `%PDF-1.4\n1 0 obj\n<< /Note (${ATTACHMENT_RAW_MARKER}) >>\nendobj\n%%EOF\n`,
+      );
+      const THUMBNAIL_BYTES = encodeUtf8(ATTACHMENT_THUMBNAIL_MARKER);
+
+      function descriptorFor(
+        attachmentId: string,
+        filename = ATTACHMENT_FILENAME_MARKER,
+        bytes: Uint8Array = PDF_BYTES,
+      ) {
+        const result = validateAttachmentCandidate({
+          attachmentId,
+          filename,
+          declaredMimeType: 'application/pdf',
+          bytes,
+        });
+        if (!result.ok) {
+          throw new Error(`invalid attachment fixture: ${result.error.code}`);
+        }
+        return result.value;
+      }
+
+      function metadataFor(
+        attachmentId: string,
+        state: 'ready' | 'retained' | 'removed' = 'ready',
+        hasThumbnail = false,
+      ) {
+        return attachmentMetadataFromDescriptor({
+          descriptor: descriptorFor(attachmentId),
+          state,
+          createdAt: T1,
+          hasThumbnail,
+        });
+      }
+
+      async function setupSession(
+        workspaceId: string = WORKSPACE_A,
+        sessionId: string = SESSION_A,
+      ): Promise<void> {
+        await adapter.workspaces.create(workspaceDocument(workspaceId));
+        await adapter.sessions.createSession({
+          workspaceId,
+          sessionId,
+          payload: sessionPayload(workspaceId, sessionId, T1).text,
+          now: T1,
+        });
+      }
+
+      function rawText(value: unknown): string {
+        if (typeof value === 'string') {
+          return value;
+        }
+        if (value instanceof Uint8Array) {
+          return new TextDecoder('utf-8', { fatal: false }).decode(value);
+        }
+        return '';
+      }
+
+      function assertNoPlaintext(raw: {
+        readonly manifests: readonly Record<string, unknown>[];
+        readonly records: readonly Record<string, unknown>[];
+        readonly blobs: readonly Record<string, unknown>[];
+      }): void {
+        for (const row of [...raw.manifests, ...raw.records, ...raw.blobs]) {
+          for (const value of Object.values(row)) {
+            const text = rawText(value);
+            expect(text).not.toContain(ATTACHMENT_FILENAME_MARKER);
+            expect(text).not.toContain(ATTACHMENT_RAW_MARKER);
+            expect(text).not.toContain(ATTACHMENT_THUMBNAIL_MARKER);
+            expect(text).not.toContain('application/pdf');
+            expect(text).not.toContain('"state"');
+          }
+        }
+        for (const row of raw.manifests) {
+          expect(Object.keys(row).sort()).toEqual([
+            'ciphertext',
+            'nonce',
+            'revision',
+            'session_id',
+            'tag',
+            'workspace_id',
+          ]);
+        }
+        for (const row of raw.records) {
+          expect(Object.keys(row).sort()).toEqual([
+            'attachment_id',
+            'ciphertext',
+            'nonce',
+            'revision',
+            'session_id',
+            'tag',
+            'workspace_id',
+          ]);
+        }
+        for (const row of raw.blobs) {
+          expect(Object.keys(row).sort()).toEqual([
+            'attachment_id',
+            'ciphertext',
+            'nonce',
+            'revision',
+            'session_id',
+            'tag',
+            'variant',
+            'workspace_id',
+          ]);
+        }
+      }
+
+      it('stores encrypted metadata, bytes and thumbnails with no plaintext and survives restarts', async () => {
+        await setupSession();
+        const metadata = metadataFor('att_store_1', 'ready', true);
+        const written = await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata,
+          original: PDF_BYTES,
+          thumbnail: THUMBNAIL_BYTES,
+          expectedManifestRevision: null,
+        });
+        expect(written.attachment).toEqual({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata,
+          revision: 1,
+        });
+        expect(written.manifest.revision).toBe(1);
+        expect(written.manifest.manifest.entries).toHaveLength(1);
+        expect(written.manifest.manifest.entries[0]).toEqual(
+          expect.objectContaining({
+            attachmentId: 'att_store_1',
+            filename: ATTACHMENT_FILENAME_MARKER,
+            state: 'ready',
+            hasThumbnail: true,
+          }),
+        );
+        expect(
+          await adapter.attachments.readBlob(WORKSPACE_A, SESSION_A, 'att_store_1', 'original'),
+        ).toEqual(PDF_BYTES);
+        expect(
+          await adapter.attachments.readBlob(WORKSPACE_A, SESSION_A, 'att_store_1', 'thumbnail'),
+        ).toEqual(THUMBNAIL_BYTES);
+        expect(await adapter.attachments.listAttachments(WORKSPACE_A, SESSION_A)).toHaveLength(1);
+
+        const raw = await adapter.inspectRawAttachmentStorage();
+        expect(raw.manifests).toHaveLength(1);
+        expect(raw.records).toHaveLength(1);
+        expect(raw.blobs).toHaveLength(2);
+        assertNoPlaintext(raw);
+
+        await adapter.restart('warm');
+        expect(
+          await adapter.attachments.getAttachment(WORKSPACE_A, SESSION_A, 'att_store_1'),
+        ).toEqual(written.attachment);
+        expect(await adapter.attachments.getManifest(WORKSPACE_A, SESSION_A)).toEqual(
+          written.manifest,
+        );
+        assertNoPlaintext(await adapter.inspectRawAttachmentStorage());
+
+        await adapter.restart('cold');
+        expect(
+          await adapter.attachments.readBlob(WORKSPACE_A, SESSION_A, 'att_store_1', 'original'),
+        ).toEqual(PDF_BYTES);
+        expect(
+          await adapter.attachments.readBlob(WORKSPACE_A, SESSION_A, 'att_store_1', 'thumbnail'),
+        ).toEqual(THUMBNAIL_BYTES);
+        assertNoPlaintext(await adapter.inspectRawAttachmentStorage());
+      });
+
+      it('binds copied ciphertext to its original workspace/session/attachment identity', async () => {
+        await setupSession(WORKSPACE_A, SESSION_A);
+        await adapter.sessions.createSession({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_B,
+          payload: sessionPayload(WORKSPACE_A, SESSION_B, T1).text,
+          now: T1,
+        });
+        const metadata = metadataFor('att_bind_1');
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata,
+          original: PDF_BYTES,
+          expectedManifestRevision: null,
+        });
+        await adapter.copyAttachmentRecordAndBlob(
+          [WORKSPACE_A, SESSION_A, 'att_bind_1'],
+          [WORKSPACE_A, SESSION_B, 'att_bind_1'],
+        );
+        await expect(
+          adapter.attachments.getAttachment(WORKSPACE_A, SESSION_B, 'att_bind_1'),
+        ).rejects.toMatchObject({ code: 'RecordAuthenticationFailed' });
+        await expect(
+          adapter.attachments.readBlob(WORKSPACE_A, SESSION_B, 'att_bind_1', 'original'),
+        ).rejects.toMatchObject({ code: 'RecordAuthenticationFailed' });
+        await expect(
+          adapter.attachments.getAttachment(WORKSPACE_A, SESSION_A, 'att_bind_1'),
+        ).resolves.toMatchObject({ revision: 1 });
+      });
+
+      it('enforces lifecycle ready -> sent -> retained -> removed and keeps missing-file state', async () => {
+        await setupSession();
+        const metadata = metadataFor('att_life_1');
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata,
+          original: PDF_BYTES,
+          expectedManifestRevision: null,
+        });
+        await expect(
+          adapter.attachments.transitionAttachment({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            attachmentId: 'att_life_1',
+            expectedRevision: 99,
+            nextState: 'sent',
+          }),
+        ).rejects.toBeInstanceOf(Conflict);
+        await expect(
+          adapter.attachments.transitionAttachment({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            attachmentId: 'att_life_1',
+            expectedRevision: 1,
+            nextState: 'retained',
+          }),
+        ).rejects.toThrow('Invalid attachment state transition.');
+
+        const sent = await adapter.attachments.transitionAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachmentId: 'att_life_1',
+          expectedRevision: 1,
+          nextState: 'sent',
+          now: T2,
+        });
+        expect(sent.attachment.metadata.state).toBe('sent');
+        expect(sent.attachment.metadata.sentAt).toBe(T2);
+        expect(sent.attachment.revision).toBe(2);
+        expect(sent.manifest.manifest.entries[0]?.state).toBe('sent');
+
+        const retained = await adapter.attachments.transitionAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachmentId: 'att_life_1',
+          expectedRevision: 2,
+          nextState: 'retained',
+        });
+        expect(retained.attachment.metadata.state).toBe('retained');
+        expect(retained.manifest.manifest.entries[0]?.state).toBe('retained');
+
+        const removed = await adapter.attachments.transitionAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachmentId: 'att_life_1',
+          expectedRevision: 3,
+          nextState: 'removed',
+        });
+        expect(removed.attachment.metadata.state).toBe('removed');
+        expect(removed.manifest.manifest.entries[0]?.state).toBe('removed');
+        await expect(
+          adapter.attachments.readBlob(WORKSPACE_A, SESSION_A, 'att_life_1', 'original'),
+        ).rejects.toBeInstanceOf(NotFound);
+        expect(resolveAttachmentAvailability(removed.manifest.manifest, new Set())).toEqual([
+          { attachmentId: 'att_life_1', state: 'removed', availability: 'removed' },
+        ]);
+      });
+
+      it('commits explicit send atomically (ready -> sent -> retained) and cancels only draft rows', async () => {
+        await setupSession();
+        for (const id of ['att_send_1', 'att_send_2']) {
+          await adapter.attachments.putAttachment({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            metadata: metadataFor(id),
+            original: PDF_BYTES,
+            expectedManifestRevision: id === 'att_send_1' ? null : 1,
+          });
+        }
+        const committed = await adapter.attachments.commitSentAttachments({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachments: [
+            { attachmentId: 'att_send_1', expectedRevision: 1 },
+            { attachmentId: 'att_send_2', expectedRevision: 1 },
+          ],
+          sentAt: T3,
+        });
+        expect(committed.attachments.map((entry) => entry.metadata.state)).toEqual([
+          'retained',
+          'retained',
+        ]);
+        expect(committed.attachments.map((entry) => entry.metadata.sentAt)).toEqual([T3, T3]);
+        expect(
+          committed.manifest.manifest.entries.every((entry) => entry.state === 'retained'),
+        ).toBe(true);
+
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata: metadataFor('att_draft_1'),
+          original: PDF_BYTES,
+          expectedManifestRevision: 3,
+        });
+        const cancelled = await adapter.attachments.cancelDraftAttachments({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+        });
+        expect(cancelled.deletedIds).toEqual(['att_draft_1']);
+        expect(cancelled.manifest?.manifest.entries.map((entry) => entry.attachmentId)).toEqual([
+          'att_send_1',
+          'att_send_2',
+        ]);
+        await expect(
+          adapter.attachments.getAttachment(WORKSPACE_A, SESSION_A, 'att_draft_1'),
+        ).rejects.toBeInstanceOf(NotFound);
+        await expect(
+          adapter.attachments.readBlob(WORKSPACE_A, SESSION_A, 'att_send_1', 'original'),
+        ).resolves.toEqual(PDF_BYTES);
+        const raw = await adapter.inspectRawAttachmentStorage();
+        expect(raw.records).toHaveLength(2);
+        expect(raw.blobs).toHaveLength(2);
+        expect(raw.manifests).toHaveLength(1);
+      });
+
+      it('cascades attachment rows on session, project-session and workspace deletes', async () => {
+        await setupSession(WORKSPACE_A, SESSION_A);
+        await adapter.sessions.createSession({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_B,
+          payload: sessionPayload(WORKSPACE_A, SESSION_B, T1).text,
+          now: T1,
+        });
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata: metadataFor('att_cascade_a'),
+          original: PDF_BYTES,
+          expectedManifestRevision: null,
+        });
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_B,
+          metadata: metadataFor('att_cascade_b'),
+          original: PDF_BYTES,
+          expectedManifestRevision: null,
+        });
+        await adapter.sessions.deleteSession({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          expectedRevision: 1,
+        });
+        await expect(
+          adapter.attachments.getAttachment(WORKSPACE_A, SESSION_A, 'att_cascade_a'),
+        ).rejects.toBeInstanceOf(NotFound);
+        expect(await adapter.attachments.listAttachments(WORKSPACE_A, SESSION_B)).toHaveLength(1);
+
+        // Project deletion with explicit chat deletion cascades in the same transaction.
+        const workspace = await adapter.workspaces.get(WORKSPACE_A);
+        await adapter.workspaces.updateWithSessionDeletions(
+          { ...workspace.document, sessionIndex: [] },
+          workspace.revision,
+          [SESSION_B],
+        );
+        const afterProjectDelete = await adapter.inspectRawAttachmentStorage();
+        expect(afterProjectDelete.manifests).toEqual([]);
+        expect(afterProjectDelete.records).toEqual([]);
+        expect(afterProjectDelete.blobs).toEqual([]);
+
+        // Workspace deletion cascades every attachment row for that workspace.
+        await adapter.workspaces.create(workspaceDocument(WORKSPACE_C));
+        await adapter.sessions.createSession({
+          workspaceId: WORKSPACE_C,
+          sessionId: SESSION_C,
+          payload: sessionPayload(WORKSPACE_C, SESSION_C, T1).text,
+          now: T1,
+        });
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_C,
+          sessionId: SESSION_C,
+          metadata: metadataFor('att_cascade_c'),
+          original: PDF_BYTES,
+          expectedManifestRevision: null,
+        });
+        const workspaceC = await adapter.workspaces.get(WORKSPACE_C);
+        await adapter.workspaces.delete(WORKSPACE_C, workspaceC.revision);
+        const afterWorkspaceDelete = await adapter.inspectRawAttachmentStorage();
+        expect(afterWorkspaceDelete.manifests).toEqual([]);
+        expect(afterWorkspaceDelete.records).toEqual([]);
+        expect(afterWorkspaceDelete.blobs).toEqual([]);
+      });
+
+      it('cleans orphan rows and rejects failed/conflicting writes without partial rows', async () => {
+        await setupSession();
+        const metadata = metadataFor('att_clean_1');
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata,
+          original: PDF_BYTES,
+          expectedManifestRevision: null,
+        });
+
+        // Duplicate id and stale manifest revision fail closed with no extra row.
+        await expect(
+          adapter.attachments.putAttachment({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            metadata,
+            original: PDF_BYTES,
+            expectedManifestRevision: 1,
+          }),
+        ).rejects.toBeInstanceOf(Conflict);
+        await expect(
+          adapter.attachments.putAttachment({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            metadata: metadataFor('att_clean_2'),
+            original: PDF_BYTES,
+            expectedManifestRevision: 0,
+          }),
+        ).rejects.toBeInstanceOf(Conflict);
+        await expect(
+          adapter.attachments.putAttachment({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            metadata: { ...metadataFor('att_bad_meta'), byteLength: 1 },
+            original: PDF_BYTES,
+            expectedManifestRevision: 1,
+          }),
+        ).rejects.toThrow();
+        let raw = await adapter.inspectRawAttachmentStorage();
+        expect(raw.manifests).toHaveLength(1);
+        expect(raw.records).toHaveLength(1);
+        expect(raw.blobs).toHaveLength(1);
+
+        await adapter.seedOrphanAttachmentSet(WORKSPACE_A, 'missing-session', 'att_orphan');
+        raw = await adapter.inspectRawAttachmentStorage();
+        expect(raw.manifests).toHaveLength(2);
+        expect(raw.records).toHaveLength(2);
+        expect(raw.blobs).toHaveLength(2);
+        expect(await adapter.attachments.cleanupOrphanAttachments()).toEqual({
+          deletedAttachments: 1,
+          deletedBlobs: 1,
+          deletedManifests: 1,
+        });
+        raw = await adapter.inspectRawAttachmentStorage();
+        expect(raw.manifests).toHaveLength(1);
+        expect(raw.records).toHaveLength(1);
+        expect(raw.blobs).toHaveLength(1);
+        expect(
+          await adapter.attachments.readBlob(WORKSPACE_A, SESSION_A, 'att_clean_1', 'original'),
+        ).toEqual(PDF_BYTES);
+      });
+
+      it('cancels one never-sent draft attachment promptly while preserving other drafts and history', async () => {
+        await setupSession();
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata: metadataFor('att_single_draft'),
+          original: PDF_BYTES,
+          expectedManifestRevision: null,
+        });
+        const single = await adapter.attachments.cancelDraftAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachmentId: 'att_single_draft',
+          expectedRevision: 1,
+        });
+        expect(single).toEqual({ deletedId: 'att_single_draft', manifest: null });
+        let raw = await adapter.inspectRawAttachmentStorage();
+        expect(raw.manifests).toEqual([]);
+        expect(raw.records).toEqual([]);
+        expect(raw.blobs).toEqual([]);
+
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata: metadataFor('att_draft_a'),
+          original: PDF_BYTES,
+          expectedManifestRevision: null,
+        });
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata: metadataFor('att_draft_b'),
+          original: PDF_BYTES,
+          expectedManifestRevision: 1,
+        });
+        const committed = await adapter.attachments.commitSentAttachments({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachments: [{ attachmentId: 'att_draft_b', expectedRevision: 1 }],
+          sentAt: T2,
+        });
+        expect(committed.attachments[0]?.metadata.state).toBe('retained');
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata: metadataFor('att_draft_c'),
+          original: PDF_BYTES,
+          expectedManifestRevision: 3,
+        });
+        const cancelledA = await adapter.attachments.cancelDraftAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachmentId: 'att_draft_a',
+          expectedRevision: 1,
+        });
+        expect(cancelledA.deletedId).toBe('att_draft_a');
+        expect(
+          cancelledA.manifest?.manifest.entries.map((entry) => [entry.attachmentId, entry.state]),
+        ).toEqual([
+          ['att_draft_b', 'retained'],
+          ['att_draft_c', 'ready'],
+        ]);
+        await expect(
+          adapter.attachments.transitionAttachment({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            attachmentId: 'att_draft_b',
+            expectedRevision: 2,
+            nextState: 'removed',
+          }),
+        ).resolves.toMatchObject({ attachment: { metadata: { state: 'removed' } } });
+        await expect(
+          adapter.attachments.readBlob(WORKSPACE_A, SESSION_A, 'att_draft_b', 'original'),
+        ).rejects.toBeInstanceOf(NotFound);
+        await expect(
+          adapter.attachments.cancelDraftAttachment({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            attachmentId: 'att_draft_c',
+            expectedRevision: 99,
+          }),
+        ).rejects.toBeInstanceOf(Conflict);
+        await expect(
+          adapter.attachments.cancelDraftAttachment({
+            workspaceId: WORKSPACE_A,
+            sessionId: SESSION_A,
+            attachmentId: 'att_draft_b',
+            expectedRevision: 3,
+          }),
+        ).rejects.toThrow('Attachment is not a draft.');
+        const cancelledC = await adapter.attachments.cancelDraftAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachmentId: 'att_draft_c',
+          expectedRevision: 1,
+        });
+        expect(cancelledC.manifest?.manifest.entries.map((entry) => entry.attachmentId)).toEqual([
+          'att_draft_b',
+        ]);
+        raw = await adapter.inspectRawAttachmentStorage();
+        expect(raw.manifests).toHaveLength(1);
+        expect(raw.records).toHaveLength(1);
+        expect(raw.blobs).toHaveLength(0);
+        await expect(
+          adapter.attachments.getAttachment(WORKSPACE_A, SESSION_A, 'att_draft_a'),
+        ).rejects.toBeInstanceOf(NotFound);
+        await expect(
+          adapter.attachments.getAttachment(WORKSPACE_A, SESSION_A, 'att_draft_c'),
+        ).rejects.toBeInstanceOf(NotFound);
+      });
+
+      it('leaves zero attachment artifacts on the incognito path', async () => {
+        await setupSession();
+        let tray = createAttachmentTrayState({ incognito: true });
+        tray = attachmentTrayReducer(tray, {
+          type: 'select',
+          items: [
+            {
+              attachmentId: 'att_incognito_1',
+              filename: ATTACHMENT_FILENAME_MARKER,
+              declaredMimeType: 'application/pdf',
+              sizeHint: PDF_BYTES.length,
+            },
+          ],
+        });
+        const epoch = tray.epoch;
+        tray = attachmentTrayReducer(tray, {
+          type: 'validation-result',
+          epoch,
+          accepted: [descriptorFor('att_incognito_1')],
+          rejected: [],
+        });
+        tray = attachmentTrayReducer(tray, {
+          type: 'remove',
+          attachmentId: 'att_incognito_1',
+        });
+        expect(tray.entries).toEqual([]);
+        const raw = await adapter.inspectRawAttachmentStorage();
+        expect(raw.manifests).toEqual([]);
+        expect(raw.records).toEqual([]);
+        expect(raw.blobs).toEqual([]);
+      });
+
+      it('resolves historical Send bytes from the encrypted store and fails closed when missing or removed', async () => {
+        await setupSession();
+        const reference = portableAttachmentReferenceFromDescriptor(descriptorFor('att_send_1'));
+        let payload = createSessionPayload({
+          sessionId: SESSION_A,
+          workspaceId: WORKSPACE_A,
+          createdAt: T1,
+        });
+        payload = appendMessage(payload, {
+          role: 'user',
+          text: 'earlier attachment',
+          attachments: [reference],
+          now: T1,
+        });
+        await adapter.attachments.putAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          metadata: metadataFor('att_send_1'),
+          original: PDF_BYTES,
+          expectedManifestRevision: null,
+        });
+        await adapter.attachments.commitSentAttachments({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachments: [{ attachmentId: 'att_send_1', expectedRevision: 1 }],
+          sentAt: T2,
+        });
+        const provider = {
+          id: 'provider-a',
+          name: 'Provider A',
+          baseUrl: 'https://provider.example/v1',
+          api: 'openai-completions' as const,
+          allowLanHttp: false,
+        };
+        const model = {
+          id: 'model-a',
+          provider: 'provider-a',
+          input: ['text', 'file'] as const,
+          contextWindow: 8192,
+          maxOutputTokens: 1024,
+          source: 'declared' as const,
+        };
+        const loaded = await prepareAttachmentSend({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          payload,
+          draft: [],
+          incognito: false,
+          repository: adapter.attachments,
+          provider,
+          model: { ...model, input: [...model.input] },
+          textBytes: 100,
+        });
+        expect(loaded.ok).toBe(true);
+        if (loaded.ok) {
+          expect(loaded.historicalFiles).toEqual([reference]);
+          expect(loaded.resend.fileCount).toBe(1);
+          const resolution = loaded.resolutions.get('att_send_1');
+          expect(resolution?.kind).toBe('resolved');
+          if (resolution?.kind === 'resolved') {
+            expect(resolution.bytes).toEqual(PDF_BYTES);
+          }
+        }
+        const stored = await adapter.attachments.getAttachment(
+          WORKSPACE_A,
+          SESSION_A,
+          'att_send_1',
+        );
+        await adapter.attachments.transitionAttachment({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          attachmentId: 'att_send_1',
+          expectedRevision: stored.revision,
+          nextState: 'removed',
+        });
+        const afterRemoval = await prepareAttachmentSend({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          payload,
+          draft: [],
+          incognito: false,
+          repository: adapter.attachments,
+          provider,
+          model: { ...model, input: [...model.input] },
+          textBytes: 100,
+        });
+        expect(afterRemoval.ok).toBe(true);
+        if (afterRemoval.ok) {
+          expect(afterRemoval.historicalFiles).toEqual([]);
+          expect(afterRemoval.resolutions.get('att_send_1')?.kind).toBe('skip');
+        }
+        await adapter.attachments.deleteSessionAttachments(WORKSPACE_A, SESSION_A);
+        const missing = await prepareAttachmentSend({
+          workspaceId: WORKSPACE_A,
+          sessionId: SESSION_A,
+          payload,
+          draft: [],
+          incognito: false,
+          repository: adapter.attachments,
+          provider,
+          model: { ...model, input: [...model.input] },
+          textBytes: 100,
+        });
+        expect(missing.ok).toBe(false);
+        if (!missing.ok) {
+          expect(missing.code).toBe('missing-file');
+        }
       });
     });
   });

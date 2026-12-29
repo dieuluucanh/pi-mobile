@@ -103,6 +103,23 @@ export default tseslint.config(
     },
   },
   {
+    // Production service worker template (emitted as `dist/sw.js`). It is a
+    // static precache worker only: it serves allowlisted same-origin assets
+    // from Cache Storage without calling any network API, so guarded provider
+    // access stays confined to packages/storage/src/transport/**.
+    files: ['apps/web/pwa/**/*.js'],
+    languageOptions: {
+      globals: {
+        self: 'readonly',
+        caches: 'readonly',
+        clients: 'readonly',
+        Request: 'readonly',
+        Response: 'readonly',
+        URL: 'readonly',
+      },
+    },
+  },
+  {
     files: ['packages/core/src/**/*.ts'],
     ignores: ['packages/core/src/**/*.test.ts', 'packages/core/src/test-support/**'],
     rules: {
@@ -252,6 +269,7 @@ export default tseslint.config(
       'packages/storage/src/schema.ts',
       'packages/storage/src/vault/**/*.ts',
       'packages/storage/src/store/**/*.ts',
+      'packages/storage/src/archive/**/*.ts',
       'packages/storage/src/transport/secrets.ts',
       'packages/storage/src/transport/policy.ts',
       'packages/storage/src/transport/peer.ts',

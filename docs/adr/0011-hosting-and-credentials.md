@@ -1,6 +1,6 @@
 # ADR 0011: Hosting — zero-cost origin isolation and the credential model
 
-- **Status:** Proposed — Cloudflare Pages isolated-origin target and credential model approved 2026-12-28; pre-publication verification checklist pending (`docs/acceptance/family-chat.md` Entry 20)
+- **Status:** Accepted — Cloudflare Pages isolated-origin target, credential model and publication mechanism recorded 2026-12-28 (`docs/acceptance/family-chat.md` Entry 20 and Entry 35); publication remains an owner-only, not-yet-performed action
 - **Date:** 2026-12-26
 - **Owners:** Repository owner (publication is a human action); release tooling
   (`apps/web/vite.config.ts`, `apps/web/`, `.github/workflows/`), F2 transport origin policy
@@ -24,15 +24,16 @@ Entering a provider key is a sensitive transaction. No target, ownership or depl
 confirmed in the plan review. This ADR proposes the target policy and the credential model so steps
 26/29 can build toward a recorded answer; publication itself remains owner-only (steps 31–32).
 
-## Decision (proposed — pending the owner's recorded disposition)
+## Decision (accepted — owner disposition recorded)
 
-1. **Zero-cost only, and verified before use.** No paid domain or hosting plan. Before any build
-   targets a host, the owner verifies and records: the exact GitHub account (owner), repository
-   name and **visibility**, Pages plan eligibility and settings, the exact deployment path, all
-   **other same-origin content** (e.g. `/pi-desktop/`), any existing service workers, the hosting
-   provider's current terms and limits, and who holds **publication rights**. The hosting hint
-   above is treated as a hint until this checklist is recorded; the root user site and the Desktop
-   site are never replaced or reused.
+1. **Zero-cost only, and verified before use.** No paid domain or hosting plan. The owner's
+   recorded checklist (Entry 35): Cloudflare Pages project name **`pi-mobile`**, final origin
+   **`https://pi-mobile.pages.dev`**, deployment base **`/`**, owner-controlled Cloudflare account
+   handle `dieuluucanh` on the **zero-cost** plan (owner confirmed; no personal address stored);
+   GitHub repository **`https://github.com/dieuluucanh/pi-mobile`** owned by `dieuluucanh`,
+   **public**, with the owner holding publication rights. The origin is new and isolated with no
+   same-origin sibling content or service workers expected, to be verified on deployment. The
+   root user site and the Desktop site are never replaced or reused.
 2. **Two roles, two origins.**
    - **Credential-free entry/demo origin:** a public GitHub Pages deployment (project-site build
      under an explicit `/pi-mobile/` base) may host an entry page or synthetic demo. It must never
@@ -72,12 +73,17 @@ confirmed in the plan review. This ADR proposes the target policy and the creden
    never presented as provider support. Free hosting does not make provider usage free — usage
    charges remain the person's own.
 7. **Publication stays a human, protected action.** `.github/workflows/ci.yml` remains read-only
-   checks. A future publication workflow (plan step 29 authors, never enables it) uses pinned action
-   SHAs and toolchain pins, a reviewed frozen install, publishes only the reviewed web distribution
-   for the target, full-content-scans the artifact, restricts Pages write/OIDC to an approved
-   deployment environment, and never deploys untrusted pull requests. The incident runbook covers
+   checks. The recorded publication mechanism (Entry 35) is a **protected manual-dispatch** GitHub
+   Actions workflow using GitHub Environment **`production`** with a required reviewer, pinned
+   action SHAs, pinned Node 24 / pnpm 10.34.9, a reviewed frozen install, offline checks, a
+   read-only build, a full-content artifact scan, and **Cloudflare Pages Direct Upload** for project
+   `pi-mobile`. The owner configures environment secrets `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID` and creates/uses the Pages project; CI remains read-only; there is no
+   deployment on pull requests; the agent never deploys or publishes. The incident runbook covers
    disabling a bad build, revoking exposed keys, notifying the family, and recording artifact
-   digest/version/origin. The agent never publishes or deploys.
+   digest/version/origin. The local git remote `origin` is
+   `https://github.com/dieuluucanh/pi-mobile.git`; no network fetch/push was performed by the
+   recording row.
 
 ## Migration behavior
 
@@ -101,24 +107,29 @@ From the plan's Owner decision gates table: **plan steps 26, 29, 31 and 32** (PW
 protected publication workflow and runbook; owner release authorization; owner publication and live
 evidence).
 
-## Safe state while this decision is pending
+## Implementation state
 
-- **Continues:** everything local — the plan step 28 local rehearsal under both a project prefix and
-  a root path on disposable ports, artifact/cache secret scans, PWA shell groundwork with an
-  explicit base, and authoring (not enabling) the step-29 workflow and runbook.
-- **Blocked:** selecting a real host, any deployment or publication, enabling any Pages write
-  permission, advertising a route as production-supported, and any credential-capable web build.
-  Steps 26/29's gated parts and all of 31–32 stay owner-side.
+- **Enabled by recorded decision:** authoring the protected manual-dispatch publication workflow
+  and runbook for project `pi-mobile` / `https://pi-mobile.pages.dev` under base `/`, and the
+  tested local rehearsal, with CI/code access read-only.
+- **Owner-only / pending:** configuring environment secrets, creating/using the Pages project,
+  enabling Pages write permissions, committing/pushing, running the workflow, deploying,
+  publishing, and the H2/H3/H4/H5 release gates (plan steps 31–32); same-origin sibling/service
+  worker absence is verified on deployment; live route support is never claimed before H5.
 
 ## Approval
 
-**Recorded in part:** On 2026-12-28 the repository owner selected **Cloudflare Pages** for the
-isolated app origin under the owner-controlled account (handle `dieuluucanh`; personal address not
-copied into the repository), approved deployment base `/`, the isolated-origin model and credential
-policy as recommended (see `docs/acceptance/family-chat.md` Entry 20). The Decision 1 verification
-checklist — exact project name/origin, repository ownership/visibility/publication rights,
-same-origin content, current terms — remains pending before plan step 29 and the H2/H3 release
-gates (plan steps 31–32). Publication remains a human action.
+**Accepted (owner-delegated):** On 2026-12-28 the repository owner selected **Cloudflare Pages**
+for the isolated app origin under the owner-controlled account (handle `dieuluucanh`; no personal
+address copied into the repository), approved deployment base `/`, the isolated-origin model and
+credential policy (`docs/acceptance/family-chat.md` Entry 20). The checklist was recorded through
+the delegated instruction in Entry 35: project name `pi-mobile`, final origin
+`https://pi-mobile.pages.dev`, account handle `dieuluucanh` on the zero-cost plan, public GitHub
+repository `https://github.com/dieuluucanh/pi-mobile` owned by `dieuluucanh` with owner-held
+publication rights, new isolated origin with no same-origin sibling content or service workers
+expected (verify on deployment), and the protected manual-dispatch Environment `production`
+Direct-Upload mechanism above. Publication remains a human owner action and has not occurred;
+no email/contact address is stored in the repository.
 
 ## Alternatives not taken
 

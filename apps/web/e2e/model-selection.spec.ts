@@ -52,7 +52,6 @@ test('a saved model choice survives chats, reload, incognito discard and a concu
   page,
   context,
 }) => {
-  await page.goto('/');
   await createE2eVault(page);
 
   // A fake provider with models A and B and an encrypted (reload-surviving)

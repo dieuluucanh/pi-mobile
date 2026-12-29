@@ -99,7 +99,15 @@ export class VaultUnavailable extends StorageError {
 }
 
 export type StorageResourceKind =
-  'workspace' | 'session' | 'memory' | 'vault' | 'secret' | 'record';
+  | 'workspace'
+  | 'session'
+  | 'memory'
+  | 'vault'
+  | 'secret'
+  | 'record'
+  | 'attachment'
+  | 'attachment-manifest'
+  | 'attachment-blob';
 
 /** A requested record does not exist (or is not visible in this workspace). */
 export class NotFound extends StorageError {

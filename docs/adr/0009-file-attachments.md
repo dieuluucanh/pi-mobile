@@ -19,9 +19,9 @@ document path, previews, encrypted local bytes) while today `inputModeGate` defa
 `transportMessages` flattens to strings and `TransportMessage.content` is a string, with no picker,
 blob lifecycle or consent flow. The plan proposes a starting budget but the numbers, retention,
 metadata and resend rules are product decisions that must be recorded before step 19 builds the
-encrypted blob lifecycle. This ADR is that record — a proposal until the owner dispositions it.
+encrypted blob lifecycle. This ADR is that record — accepted by the owner on 2026-12-28 (Entry 20).
 
-## Decision (proposed — pending the owner's recorded disposition)
+## Decision (approved — owner disposition recorded 2026-12-28)
 
 1. **Formats, phased by proven capability.** Start with **PDF (documents) and JPEG (images)** on
    routes whose models natively accept them, per `docs/capability-matrix.md` regenerated through its

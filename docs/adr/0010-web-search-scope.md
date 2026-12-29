@@ -1,6 +1,6 @@
 # ADR 0010: Bounded provider-hosted web search and citations (M4 scope)
 
-- **Status:** Proposed — scope/bounds/consent/audit disposition approved 2026-12-28; first provider/protocol pending owner naming (`docs/acceptance/family-chat.md` Entry 20)
+- **Status:** Accepted — scope/bounds/consent/audit disposition approved 2026-12-28 and first provider/protocol recorded 2026-12-28 (`docs/acceptance/family-chat.md` Entry 20 and Entry 35); live/provider-platform proof remains owner H5 and search stays disabled if bounds cannot be enforced
 - **Date:** 2026-12-26
 - **Owners:** F0 core (`packages/core/src/contracts/config.ts`, `packages/core/src/transport`,
   `packages/core/src/use-cases`), F2 transport (`packages/storage/src/transport`), memory/audit
@@ -22,7 +22,7 @@ execution to `false`, and that default-deny stays until this ADR is adopted. Sea
 the product's first intake of hostile remote text at scale, so prompt-injection posture is part of
 the decision, not an implementation detail.
 
-## Decision (proposed — pending the owner's recorded disposition)
+## Decision (accepted — owner disposition recorded)
 
 1. **Separate M4 scope, enabled per turn by explicit consent.** Web search is a distinct capability
    from local chat-search (step 14, local-only, zero network). It ships **disabled by default** at
@@ -31,24 +31,26 @@ the decision, not an implementation detail.
    assertion, not a guideline.
 2. **One approved provider-hosted path at a time.** The first implementation is a **provider-hosted
    web-search tool** on a paid route the person already configured — i.e. the vendor's own search
-   tool inside the Responses or Messages protocol the connection already speaks. The owner names
-   which provider/protocol is approved first when recording this decision; unapproved routes stay
-   disabled rather than falling back to another engine. **No self-operated scraping proxy, no second
-   hidden engine, no silent retry, no Desktop extension runtime, no arbitrary code or shell.** All
-   traffic stays inside `packages/storage/src/transport/**` under the full ADR 0005 peer/redirect/
-   byte policy.
+   tool inside the Responses or Messages protocol the connection already speaks. The owner named
+   **OpenAI Responses provider-hosted web search** (`openai-responses` protocol, OpenAI built-in
+   `web_search` tool) as the first and only approved provider-hosted search path (Entry 35). All
+   other search engines and providers remain disabled rather than falling back to another engine.
+   **No self-operated scraping proxy, no second hidden engine, no silent retry, no Desktop extension
+   runtime, no arbitrary code or shell.** All traffic stays inside
+   `packages/storage/src/transport/**` under the full ADR 0005 peer/redirect/byte policy.
 3. **Explicit consent with cost and destination disclosure.** Before enabling a turn the UI shows:
    the provider and its downstream search service as disclosed by that provider, the approximate
    query text that leaves the device, that conversation context may accompany the query per the
    provider's protocol, the expected cost basis and per-turn bounds, and the data-retention note the
    vendor publishes. Denial must be a one-tap, zero-side-effect choice.
 4. **Enforceable per-turn bounds — the capability stays disabled where a bound cannot be enforced.**
-   Proposed starting bounds (each amendable by the owner): **≤ 5 search queries per turn**, a
-   **60 s wall-clock bound** per turn with user-visible Stop, response bytes inside the existing
-   transport byte limits, and a **hard stop on provider-reported budget exhaustion or rate limit**.
-   If a chosen provider cannot enforce the query-count, time or budget bounds from the client side
-   (server-side loops the client cannot see or cancel), **that provider's search stays disabled** —
-   "best effort" is not an accepted mode.
+   Accepted bounds: **≤ 5 search/tool calls per turn** with a client guard and a provider request cap
+   (`max_tool_calls` where supported), a **60 s wall-clock bound** per turn with user-visible Stop,
+   response bytes inside the existing transport byte limits, and a **hard stop on provider-reported
+   rate limit or budget exhaustion**. If live verification shows the chosen provider cannot enforce
+   the call-count, time or budget bounds from the client side (server-side loops the client cannot
+   see or cancel), **that provider's search stays disabled** — "best effort" is not an accepted
+   mode.
 5. **Skill/permission registry, execution policy separate from data.** A versioned core registry of
    allowed tools with input/output schemas, permission scopes, limits, cancellation and audit events.
    Imported profiles, model output, web pages and files **never grant execution**; only the registry
@@ -90,20 +92,31 @@ stays explicitly **open** (two-device sync and labeled preprocessing remain unpr
 From the plan's Owner decision gates table: **plan steps 23, 24 and 25** (policy + adapter;
 persisted citations; usefulness review with scope honesty).
 
-## Safe state while this decision is pending
+## Implementation state
 
-- **Blocked:** any real tool execution, search requests, citation transport, audit records;
-  removing the default resolver denial.
-- **Continues:** the execution-disabled config unchanged; prompt-only Researcher behavior labeled
-  honestly ("suggests searching", never a fake searched badge or result); inert-fixture tests of the
-  unsupported states; scriptable fake-provider scaffolding for the step-23 tests.
+- **Enabled by recorded decision:** the bounded OpenAI Responses `web_search` path may now be
+  implemented for plan steps 23–25 under the accepted bounds, consent, citation, audit and
+  incognito-disabled rules.
+- **Still denied by default:** tool execution remains off at the existing config deny until a turn
+  carries explicit consent; unapproved providers/engines stay disabled; prompt-only Researcher
+  behavior stays labeled honestly; no real search call is made in offline tests (scriptable
+  fake-provider results only).
+- **Gate:** live/provider-platform proof is owner H5 and is not claimed; if live verification shows
+  any bound cannot be enforced, that path stays disabled.
 
 ## Approval
 
-**Partially recorded:** On 2026-12-28 the repository owner approved the scope, bounds, consent,
-audit and incognito-disabled recommendation as proposed (see `docs/acceptance/family-chat.md`
-Entry 20). The owner has **not yet named the first approved provider/protocol**; until that naming
-is recorded, plan steps 23–25 remain blocked and this ADR is not fully accepted.
+**Accepted (owner-delegated):** On 2026-12-28 the repository owner approved the scope, bounds,
+consent, audit and incognito-disabled recommendation (`docs/acceptance/family-chat.md` Entry 20),
+and through the delegated instruction recorded in Entry 35 approved **OpenAI Responses
+provider-hosted web search** (`openai-responses` protocol, built-in `web_search` tool) as the
+first and only approved provider-hosted path, with ≤ 5 search/tool calls per turn (client guard
+plus `max_tool_calls` where supported), a 60 s wall-clock bound with visible Stop, existing
+response byte limits, a hard stop on rate/budget exhaustion, minimal redacted durable audit with
+no raw queries/keys/content, incognito disabled, and no scraping proxy/second engine/silent retry/
+arbitrary code/shell/Desktop runtime. Live/provider-platform proof remains owner H5; if live
+verification shows bounds cannot be enforced, the path stays disabled. No personal contact address
+is stored in the repository; the owner handle `dieuluucanh` identifies the authority.
 
 ## Alternatives not taken
 

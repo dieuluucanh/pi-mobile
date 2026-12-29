@@ -1,0 +1,151 @@
+# Protected manual publication workflow for the approved isolated app origin.
+#
+# Authored and statically/offline verified only; it has NOT been run. The
+# owner configures GitHub Environment "production" with a required reviewer and
+# deployment branch protection restricted to refs/heads/master before running;
+# a workflow cannot declare reviewers. Cloudflare Pages Direct Upload uses the
+# environment secrets in the final deploy step only, so permissions stay
+# contents: read (no pages: write, no id-token: write).
+#
+# Action pins reuse the exact full commit SHAs recorded in ci.yml. Node and
+# pnpm are pinned to the reviewed toolchain; the Direct Upload CLI is an exact
+# CI-only pin (wrangler@4.128.0) that is not a package dependency or lockfile
+# entry. It is installed in a separate secret-free step into an isolated runner
+# temp prefix, then invoked directly in the only secret-bearing deploy step, so
+# npm resolution/install scripts never run with deployment secrets present.
+# Owner review (plan step 31) is required before running this workflow.
+name: publish
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-production
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: production
+      url: https://pi-mobile.pages.dev
+    steps:
+      - name: Verify protected branch
+        env:
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/master" ]; then
+            echo "Publication is restricted to refs/heads/master." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.22.2'
+
+      - name: Enable Corepack and verify pinned toolchain
+        run: |
+          set -euo pipefail
+          corepack enable
+          test "$(node --version)" = "v24.22.2"
+          test "$(corepack pnpm --version)" = "10.34.9"
+
+      - name: Install reviewed dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: corepack pnpm lint
+
+      - name: Typecheck
+        run: corepack pnpm typecheck
+
+      - name: Test
+        run: corepack pnpm test
+
+      - name: Storage fixture check
+        run: corepack pnpm check:storage-fixtures
+
+      - name: Corpus check
+        run: corepack pnpm corpus:check
+
+      - name: Format check
+        run: corepack pnpm format:check
+
+      - name: Docs check
+        run: corepack pnpm check:docs
+
+      - name: Repository guard
+        run: corepack pnpm check:repo
+
+      - name: Fixture guard
+        run: corepack pnpm check:fixtures --verify-index
+
+      - name: Guard self-check
+        run: corepack pnpm check:guards
+
+      - name: Purity check
+        run: corepack pnpm check:purity
+
+      - name: Process tree check
+        run: corepack pnpm check:process-tree
+
+      - name: Expo check
+        env:
+          EXPO_OFFLINE: '1'
+          EXPO_NO_TELEMETRY: '1'
+        run: corepack pnpm check:expo
+
+      - name: Install Playwright Chromium
+        run: corepack pnpm --filter @pi-mobile/web exec playwright install --with-deps chromium
+
+      - name: Web end-to-end tests
+        run: corepack pnpm --filter @pi-mobile/web test:e2e
+
+      - name: Read-only build
+        run: corepack pnpm build
+
+      - name: Dist check
+        run: corepack pnpm check:dist
+
+      - name: Release artifact scan
+        run: node tooling/check-release-artifact.mjs --dist apps/web/dist
+
+      - name: Install pinned Direct Upload CLI in isolated prefix
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/pi-wrangler" --no-save --no-audit --no-fund wrangler@4.128.0
+          test "$("$RUNNER_TEMP/pi-wrangler/node_modules/.bin/wrangler" --version)" = "4.128.0"
+          test -z "$(git status --porcelain -- package.json pnpm-lock.yaml)"
+
+      - name: Deploy to Cloudflare Pages (production)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          CI: 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "Required Cloudflare environment secrets are missing." >&2
+            exit 1
+          fi
+          # The pinned CLI was installed in the secret-free step above. This is
+          # the only secret-bearing step: no npm/npx/tool installation runs
+          # here, and no secret is echoed or logged.
+          "$RUNNER_TEMP/pi-wrangler/node_modules/.bin/wrangler" pages deploy apps/web/dist \
+            --project-name pi-mobile \
+            --branch master \
+            --commit-hash "${GITHUB_SHA}" \
+            --commit-message "$(git log -1 --format=%s "${GITHUB_SHA}")"

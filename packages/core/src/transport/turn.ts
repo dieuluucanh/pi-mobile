@@ -27,6 +27,13 @@
 
 import { DEFAULT_PI_SESSION_BUDGET } from '../pi/budget.js';
 import { utf8ByteLength } from '../pi/text.js';
+import { citationDedupeKey } from '../skills/citations.js';
+import {
+  attachWebSearchSourceMetadata,
+  validateWebSearchSourceAnnotation,
+} from '../skills/web-search.js';
+import type { WebSearchSourceAnnotation } from '../skills/types.js';
+import { WEB_SEARCH_LIMITS } from '../skills/registry.js';
 import {
   appendAssistantMessage,
   type AssistantMessageModel,
@@ -61,6 +68,15 @@ export interface TurnAccumulatorInput {
   readonly model?: AssistantMessageModel;
   readonly responseModel?: string;
   readonly budget?: Partial<TurnBudget>;
+  /**
+   * Caller-supplied metadata attached to validated citations at settlement.
+   * Core never reads a clock; if absent, fields stay absent rather than being
+   * fabricated.
+   */
+  readonly citationMetadata?: {
+    readonly attribution?: string;
+    readonly retrievedAt?: string;
+  };
 }
 
 export interface TurnRetryInput {
@@ -152,6 +168,8 @@ export class TurnAccumulator {
   private readonly model: AssistantMessageModel | undefined;
   private readonly responseModel: string | undefined;
   private readonly budget: TurnBudget;
+  private readonly citationMetadata:
+    { readonly attribution?: string; readonly retrievedAt?: string } | undefined;
 
   private textBuffer = '';
   private thinkingBuffer = '';
@@ -160,6 +178,9 @@ export class TurnAccumulator {
   private usageValue: AssistantMessageUsage | undefined;
   private errorValue: TransportError | null = null;
   private resultValue: TurnResult | null = null;
+  private searchObserved = false;
+  private citationKeys = new Set<string>();
+  private citations: WebSearchSourceAnnotation[] = [];
 
   constructor(input: TurnAccumulatorInput) {
     this.document = input.document;
@@ -167,6 +188,7 @@ export class TurnAccumulator {
     this.model = input.model;
     this.responseModel = input.responseModel;
     this.budget = resolveBudget(input.budget);
+    this.citationMetadata = input.citationMetadata;
   }
 
   /** Accumulated assistant text so far. */
@@ -220,6 +242,14 @@ export class TurnAccumulator {
       case 'usage':
         this.mergeUsage(event.usage);
         return this.accepted();
+      case 'search-call':
+        this.searchObserved = true;
+        return this.accepted();
+      case 'search-status':
+        return this.accepted();
+      case 'source-annotation':
+        this.acceptSourceAnnotation(event.annotation);
+        return this.accepted();
       case 'stop':
         return this.finished(this.finalize(event.reason));
       case 'error':
@@ -262,8 +292,46 @@ export class TurnAccumulator {
       budget: this.budget,
       ...(this.model === undefined ? {} : { model: this.model }),
       ...(this.responseModel === undefined ? {} : { responseModel: this.responseModel }),
+      ...(this.citationMetadata === undefined ? {} : { citationMetadata: this.citationMetadata }),
     };
     return { ok: true, turn: new TurnAccumulator(nextInput) };
+  }
+
+  private citationMetadataFor(annotation: WebSearchSourceAnnotation): {
+    readonly attribution?: string;
+    readonly retrievedAt?: string;
+  } {
+    const attribution = annotation.attribution ?? this.citationMetadata?.attribution;
+    const retrievedAt = annotation.retrievedAt ?? this.citationMetadata?.retrievedAt;
+    return {
+      ...(attribution === undefined ? {} : { attribution }),
+      ...(retrievedAt === undefined ? {} : { retrievedAt }),
+    };
+  }
+
+  private acceptSourceAnnotation(annotation: WebSearchSourceAnnotation): void {
+    // A citation bound to no actual provider search call is fabricated and
+    // never persisted, even if a hostile event stream injects one.
+    if (!this.searchObserved || this.citations.length >= WEB_SEARCH_LIMITS.maxSources) {
+      return;
+    }
+    const parsed = validateWebSearchSourceAnnotation(annotation, this.textBuffer.length);
+    if (!parsed.ok) {
+      return;
+    }
+    const withMetadata = attachWebSearchSourceMetadata(
+      parsed.value,
+      this.citationMetadataFor(parsed.value),
+    );
+    if (withMetadata === null) {
+      return;
+    }
+    const key = citationDedupeKey(withMetadata);
+    if (this.citationKeys.has(key)) {
+      return;
+    }
+    this.citationKeys.add(key);
+    this.citations.push(withMetadata);
   }
 
   private retryRefusalValue(): TurnRetryRefusal | null {
@@ -339,6 +407,22 @@ export class TurnAccumulator {
       : 'completed';
 
     if (persistence !== 'none') {
+      const persistedCitations: WebSearchSourceAnnotation[] = [];
+      if (this.searchObserved && reason !== 'error') {
+        for (const citation of this.citations) {
+          const revalidated = validateWebSearchSourceAnnotation(citation, this.textBuffer.length);
+          if (!revalidated.ok) {
+            continue;
+          }
+          const withMetadata = attachWebSearchSourceMetadata(
+            revalidated.value,
+            this.citationMetadataFor(revalidated.value),
+          );
+          if (withMetadata !== null) {
+            persistedCitations.push(withMetadata);
+          }
+        }
+      }
       this.document = appendAssistantMessage(this.document, {
         text: this.textBuffer,
         thinking: this.thinkingBuffer,
@@ -346,6 +430,7 @@ export class TurnAccumulator {
         stopReason: reason,
         ...(this.model === undefined ? {} : { model: this.model }),
         ...(this.responseModel === undefined ? {} : { responseModel: this.responseModel }),
+        ...(persistedCitations.length === 0 ? {} : { citations: persistedCitations }),
         now: this.now,
       });
     }

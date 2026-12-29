@@ -40,6 +40,9 @@ import {
   providerKnownPaths,
   providerSchema,
   PROVIDER_SECRET_REFERENCE_SLOTS,
+  SESSION_METADATA_VERSION,
+  sessionMetadataKnownPaths,
+  sessionMetadataSchema,
   workspaceInputKnownPaths,
   workspaceSchema,
   type ConfigCatalog,
@@ -49,9 +52,10 @@ import {
   type ProfileDocument,
   type ProviderDocument,
   type SchemaProvider,
+  type SessionMetadata,
   type WorkspaceDocument,
 } from './schema.js';
-import { upgradeV0Workspace } from './workspace-upgrade.js';
+import { upgradeV0Workspace, upgradeV1Document, upgradeV1Workspace } from './workspace-upgrade.js';
 
 /**
  * Typed public parse boundary for the F0 contracts.
@@ -64,6 +68,12 @@ import { upgradeV0Workspace } from './workspace-upgrade.js';
  */
 export interface ParseOptions {
   readonly budget?: Partial<SecurityBudget>;
+  /**
+   * Injected generator for the one default project created when upgrading a
+   * legacy workspace. Storage adapters pass their platform id generator; the
+   * pure contract fallback derives a deterministic UUID from workspace_id.
+   */
+  readonly generateProjectId?: () => string;
 }
 
 interface NormalizedDocument {
@@ -104,7 +114,7 @@ function normalizeDocument(
 }
 
 type VersionRead =
-  | { readonly ok: true; readonly version: 0 | 1 }
+  | { readonly ok: true; readonly version: 0 | 1 | 2 }
   | { readonly ok: false; readonly error: ContractError };
 
 function readVersion(document: NormalizedRecord): VersionRead {
@@ -133,10 +143,44 @@ function readVersion(document: NormalizedRecord): VersionRead {
   if (raw === 1) {
     return { ok: true, version: 1 };
   }
+  if (raw === 2) {
+    return { ok: true, version: 2 };
+  }
   return {
     ok: false,
     error: contractError('UnsupportedSchemaVersion', ['schemaVersion'], 'invalid-version'),
   };
+}
+
+function readSessionMetadataVersion(
+  document: NormalizedRecord,
+): ContractResult<typeof SESSION_METADATA_VERSION> {
+  if (!hasOwn(document, 'schemaVersion')) {
+    return {
+      ok: false,
+      error: contractError('UnsupportedSchemaVersion', ['schemaVersion'], 'missing-version'),
+    };
+  }
+  const raw = document['schemaVersion'];
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) {
+    return {
+      ok: false,
+      error: contractError('UnsupportedSchemaVersion', ['schemaVersion'], 'invalid-version'),
+    };
+  }
+  if (raw > SESSION_METADATA_VERSION) {
+    return {
+      ok: false,
+      error: contractError('UnsupportedSchemaVersion', ['schemaVersion'], 'newer-version'),
+    };
+  }
+  if (raw !== SESSION_METADATA_VERSION) {
+    return {
+      ok: false,
+      error: contractError('UnsupportedSchemaVersion', ['schemaVersion'], 'older-version'),
+    };
+  }
+  return { ok: true, value: SESSION_METADATA_VERSION };
 }
 
 function isKnownTree(node: KnownPathTree | true | undefined): node is KnownPathTree {
@@ -309,6 +353,43 @@ function findUndeclaredReference(
   return undefined;
 }
 
+function validCapabilityEvidenceValue(entry: {
+  readonly capability: string;
+  readonly source: string;
+  readonly value?: unknown;
+}): boolean {
+  if (entry.source === 'unknown') {
+    return entry.value === undefined;
+  }
+  if (entry.value === undefined) {
+    return false;
+  }
+  switch (entry.capability) {
+    case 'contextWindow':
+    case 'maxOutputTokens':
+      return (
+        typeof entry.value === 'number' && Number.isSafeInteger(entry.value) && entry.value > 0
+      );
+    case 'input': {
+      if (!Array.isArray(entry.value) || entry.value.length === 0) {
+        return false;
+      }
+      const seen = new Set<string>();
+      for (const modality of entry.value) {
+        if (typeof modality !== 'string' || seen.has(modality)) {
+          return false;
+        }
+        seen.add(modality);
+      }
+      return true;
+    }
+    case 'thinking':
+      return typeof entry.value === 'object' && entry.value !== null && !Array.isArray(entry.value);
+    default:
+      return false;
+  }
+}
+
 function validateModelRecord(
   model: ModelDocument,
   base: SafePath,
@@ -329,6 +410,58 @@ function validateModelRecord(
       ok: false,
       error: contractError('InvalidDocument', at(base, 'maxOutputTokens', budget), 'range'),
     };
+  }
+
+  if (model.capabilityEvidence !== undefined) {
+    const evidenceBase = at(base, 'capabilityEvidence', budget);
+    const wireId = model.wireId ?? model.id;
+    const evidenceKeys = new Set<string>();
+    for (let index = 0; index < model.capabilityEvidence.length; index += 1) {
+      const entry = model.capabilityEvidence[index];
+      if (entry === undefined) {
+        continue;
+      }
+      const entryBase = at(evidenceBase, index, budget);
+      if (entry.model !== wireId) {
+        return {
+          ok: false,
+          error: contractError('InvalidDocument', at(entryBase, 'model', budget), 'shape'),
+        };
+      }
+      if (entry.endpoint.includes('?') || entry.endpoint.includes('#')) {
+        return {
+          ok: false,
+          error: contractError('InvalidDocument', at(entryBase, 'endpoint', budget), 'shape'),
+        };
+      }
+      const authority = readProviderAuthority(entry.endpoint, {
+        path: at(entryBase, 'endpoint', budget),
+        budget,
+      });
+      if (!authority.ok) {
+        return authority;
+      }
+      if (!validCapabilityEvidenceValue(entry)) {
+        return {
+          ok: false,
+          error: contractError('InvalidDocument', entryBase, 'shape'),
+        };
+      }
+      const key = [
+        entry.capability,
+        entry.protocol,
+        entry.endpoint,
+        entry.model,
+        String(entry.version),
+      ].join('\u0000');
+      if (evidenceKeys.has(key)) {
+        return {
+          ok: false,
+          error: contractError('InvalidDocument', entryBase, 'duplicate'),
+        };
+      }
+      evidenceKeys.add(key);
+    }
   }
   return { ok: true, value: model };
 }
@@ -381,6 +514,52 @@ export function parseModelDocument(
   return validateModelRecord(parsed.value, [], normalized.value.budget);
 }
 
+/**
+ * Parse the product-owned session metadata embedded in a Pi session header.
+ * `schemaVersion` is dispatched before shape validation: a newer version is
+ * refused closed (`UnsupportedSchemaVersion`), an unknown field is refused by
+ * the strict schema, and duplicate context entry ids are refused.
+ */
+export function parseSessionMetadataDocument(
+  input: unknown,
+  options: ParseOptions = {},
+): ContractResult<SessionMetadata> {
+  const normalized = normalizeDocument(input, sessionMetadataKnownPaths, options);
+  if (!normalized.ok) {
+    return normalized;
+  }
+  const budget = normalized.value.budget;
+  const version = readSessionMetadataVersion(normalized.value.value);
+  if (!version.ok) {
+    return version;
+  }
+  const parsed = parseWith(
+    sessionMetadataSchema,
+    normalized.value.value,
+    sessionMetadataKnownPaths,
+    [],
+    budget,
+  );
+  if (!parsed.ok) {
+    return parsed;
+  }
+  const seen = new Set<string>();
+  for (let index = 0; index < parsed.value.contextEntryIds.length; index += 1) {
+    const id = parsed.value.contextEntryIds[index];
+    if (id === undefined) {
+      continue;
+    }
+    if (seen.has(id)) {
+      return {
+        ok: false,
+        error: contractError('InvalidDocument', ['contextEntryIds', index], 'duplicate'),
+      };
+    }
+    seen.add(id);
+  }
+  return parsed;
+}
+
 /** Parse one profile/use-case entity record (no independent version). */
 export function parseProfileDocument(
   input: unknown,
@@ -417,13 +596,48 @@ export function parseMemoryDocument(
   );
 }
 
+function validateWorkspaceProjects(document: WorkspaceDocument): ContractError | undefined {
+  const projectIds = new Set<string>();
+  for (let index = 0; index < document.projects.length; index += 1) {
+    const project = document.projects[index];
+    if (project === undefined) {
+      continue;
+    }
+    if (projectIds.has(project.id)) {
+      return contractError('DuplicateProjectId', ['projects', index, 'id'], 'duplicate');
+    }
+    projectIds.add(project.id);
+  }
+  if (!projectIds.has(document.defaultProjectId)) {
+    return contractError('UnknownProjectId', ['defaultProjectId'], 'missing-reference');
+  }
+  if (!projectIds.has(document.lastActiveProjectId)) {
+    return contractError('UnknownProjectId', ['lastActiveProjectId'], 'missing-reference');
+  }
+  for (let index = 0; index < document.sessionIndex.length; index += 1) {
+    const entry = document.sessionIndex[index];
+    if (entry === undefined) {
+      continue;
+    }
+    if (!projectIds.has(entry.projectId)) {
+      return contractError(
+        'UnknownProjectId',
+        ['sessionIndex', index, 'projectId'],
+        'missing-reference',
+      );
+    }
+  }
+  return undefined;
+}
+
 /**
  * Parse the portable `workspace.json` contract.
  *
- * `schemaVersion: 1` is validated directly. `schemaVersion: 0` follows the one
- * explicit pure upgrade (fresh value, missing/unknown trust becomes
- * `untrusted`, no LAN consent carried) and is then revalidated as v1. Numeric
- * versions newer than 1 fail `UnsupportedSchemaVersion`.
+ * `schemaVersion: 2` is validated directly. Shipped v1 and F0 v0 documents
+ * follow the pure, one-way upgrade chain to v2 (v0 drops v0-only authority
+ * fields; v1 receives exactly one default `My chats` project and assigns every
+ * original session entry to it once), then the result is fully revalidated.
+ * Numeric versions newer than 2 fail `UnsupportedSchemaVersion`.
  */
 export function parseWorkspaceDocument(
   input: unknown,
@@ -439,9 +653,24 @@ export function parseWorkspaceDocument(
     return version;
   }
 
-  const candidate =
-    version.version === 1 ? normalized.value.value : upgradeV0Workspace(normalized.value.value);
-  return parseWith(workspaceSchema, candidate, workspaceInputKnownPaths, [], budget);
+  const generateProjectId = options.generateProjectId;
+  let candidate: NormalizedRecord;
+  if (version.version === 2) {
+    candidate = normalized.value.value;
+  } else if (version.version === 1) {
+    candidate = upgradeV1Workspace(normalized.value.value, generateProjectId);
+  } else {
+    candidate = upgradeV1Workspace(upgradeV0Workspace(normalized.value.value), generateProjectId);
+  }
+  const parsed = parseWith(workspaceSchema, candidate, workspaceInputKnownPaths, [], budget);
+  if (!parsed.ok) {
+    return parsed;
+  }
+  const referenceError = validateWorkspaceProjects(parsed.value);
+  if (referenceError !== undefined) {
+    return { ok: false, error: referenceError };
+  }
+  return parsed;
 }
 
 /**
@@ -471,7 +700,7 @@ function parseConfigLayerAt(
   if (!version.ok) {
     return { ok: false, error: prefixContractError(version.error, base, budget) };
   }
-  if (version.version !== 1) {
+  if (version.version === 0) {
     return {
       ok: false,
       error: contractError(
@@ -481,7 +710,8 @@ function parseConfigLayerAt(
       ),
     };
   }
-  return parseWith(configLayerSchema, document, configLayerKnownPaths, base, budget);
+  const candidate = version.version === 1 ? upgradeV1Document(document) : document;
+  return parseWith(configLayerSchema, candidate, configLayerKnownPaths, base, budget);
 }
 
 /**
@@ -503,14 +733,16 @@ export function parseConfigCatalogDocument(
   if (!version.ok) {
     return version;
   }
-  if (version.version !== 1) {
+  if (version.version === 0) {
     return {
       ok: false,
       error: contractError('UnsupportedSchemaVersion', ['schemaVersion'], 'older-version'),
     };
   }
 
-  const parsed = parseWith(catalogSchema, normalized.value.value, catalogKnownPaths, [], budget);
+  const candidate =
+    version.version === 1 ? upgradeV1Document(normalized.value.value) : normalized.value.value;
+  const parsed = parseWith(catalogSchema, candidate, catalogKnownPaths, [], budget);
   if (!parsed.ok) {
     return parsed;
   }

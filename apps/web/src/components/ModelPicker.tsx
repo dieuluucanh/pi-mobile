@@ -7,9 +7,9 @@
  * is reported to the caller, which persists it through the config layer.
  */
 import {
-  capabilityDisplay,
   groupModelsByProvider,
   inputModeGate,
+  modelCapabilityDisplay,
   t,
   type ConfigCatalog,
   type ModelDocument,
@@ -35,7 +35,12 @@ export function ModelPicker({ catalog, selected, disabled = false, onSelect }: M
       : (catalog.models.find(
           (model) => model.provider === selected.provider && model.id === selected.model,
         ) ?? null);
-  const capability = selectedModel === null ? null : capabilityDisplay(selectedModel);
+  const selectedProvider =
+    selectedModel === null
+      ? null
+      : (catalog.providers.find((provider) => provider.id === selectedModel.provider) ?? null);
+  const capability =
+    selectedModel === null ? null : modelCapabilityDisplay(selectedProvider, selectedModel);
   const inputGate = selectedModel === null ? null : inputModeGate(selectedModel);
 
   return (
@@ -73,10 +78,19 @@ export function ModelPicker({ catalog, selected, disabled = false, onSelect }: M
       </select>
       {capability === null ? null : (
         <p id="model-picker-capability" className="small muted" role="status">
-          <span className="badge">{t(capability.sourceKey)}</span>{' '}
-          {t('providers.modelContextLabel')}: {capability.contextWindow ?? '-'} ·{' '}
-          {t('providers.modelOutputLabel')}: {capability.maxOutputTokens ?? '-'}
+          <span className="badge" data-capability-source={capability.result.contextWindow.source}>
+            {t(capability.sourceKey)}
+          </span>{' '}
+          {t('providers.modelContextLabel')}: {capability.contextWindow ?? '-'}{' '}
+          <span className="badge" data-capability-source={capability.result.contextWindow.source}>
+            {t(capability.contextSourceKey)}
+          </span>{' '}
+          · {t('providers.modelOutputLabel')}: {capability.maxOutputTokens ?? '-'}{' '}
+          <span className="badge" data-capability-source={capability.result.maxOutputTokens.source}>
+            {t(capability.outputSourceKey)}
+          </span>
           {capability.hintKey === null ? null : <> · {t(capability.hintKey)}</>}
+          {capability.usesAppBudget ? <> · {t('providers.listUnknownLimits')}</> : null}
         </p>
       )}
       {inputGate === null || inputGate.gated.length === 0 ? null : (

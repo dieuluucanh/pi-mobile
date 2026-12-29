@@ -1,5 +1,7 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "provider": "local-openai",
-  "thinking": { "level": "low" }
+  "thinking": {
+    "level": "low"
+  }
 }

@@ -8,8 +8,8 @@
   "logicalHash": "SHA-256 over sorted SQLite table rows; raw artifact bytes and the SQLite header are never compared",
   "artifacts": {
     "corpus.sqlite": {
-      "bytes": 937984,
-      "logicalSha256": "afb1e2f8045c1b0dc516d77056cf4ec95843dd165269bb8cb13e610b606fd988"
+      "bytes": 1052672,
+      "logicalSha256": "f2963ac0b00f381323bbf2c203fcc702fffce94b61d3894e85b41b333b4f3626"
     },
     "sessions": {
       "files": 500,

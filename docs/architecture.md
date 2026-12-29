@@ -8,8 +8,11 @@ the implementation shape and does not redefine scope or acceptance.
 
 Related documents: [`threat-model.md`](../threat-model.md) (assets, trust boundaries and the T/I
 catalogue), [`docs/pi-compat.md`](pi-compat.md) (Pi compatibility and mapping), the ADRs under
-[`docs/adr/`](adr/) (0001 tooling, 0002 schema versioning, 0003 `SecretRef`), and
-[`docs/acceptance/F0.md`](acceptance/F0.md) (evidence and open gates).
+[`docs/adr/`](adr/) (0001 tooling, 0002 schema versioning, 0003 `SecretRef`, 0004 vault, 0005 peer
+policy, 0006 web key custody, 0007 project identity, 0008 provider policy, 0009 attachments, 0010
+search scope, 0011 hosting), [`docs/pwa-shell.md`](pwa-shell.md),
+[`docs/publication-runbook.md`](publication-runbook.md), [`docs/acceptance/F0.md`](acceptance/F0.md)
+and the final family-chat record in [`docs/acceptance/family-chat.md`](acceptance/family-chat.md).
 
 ## 1. Package ownership
 
@@ -51,10 +54,12 @@ from the schema, and no hand-written shape check outside it.
   Provider, model, profile and memory are entity records embedded in a versioned document; a
   standalone copy must be wrapped by a versioned document owned by a later milestone.
 - **Precedence** is `built-in → global → workspace → use case → session`, applied by
-  `resolveConfig`. Omitted inherits, explicit `null` clears where the field allows it, and an
-  explicit value replaces as a unit. Fallback arrays replace (including with `[]`) and never
-  concatenate. Thinking `enabled`/`level` inherit independently. A memory request may not exceed the
-  workspace `memoryScope` ceiling, and no request or policy flag grants capture or global access.
+  `resolveConfig`. Project defaults are a documented overlay inside the workspace layer (ADR 0007);
+  the workspace remains the permission ceiling. Omitted inherits, explicit `null` clears where the
+  field allows it, and an explicit value replaces as a unit. Fallback arrays replace (including with
+  `[]`) and never concatenate. Thinking `enabled`/`level` inherit independently. A memory request may
+  not exceed the workspace `memoryScope` ceiling, and no request or policy flag grants capture or
+  global access.
 - **Closed merge.** Whole provider records, URL, LAN consent, credential refs, trust, workspace scope
   grants and execution permission are outside the merge; a strict layer object refuses them.
   `execution` is always `false` in a resolved v1 config.
@@ -183,11 +188,14 @@ adapter and the mobile bundle never includes IndexedDB or `node:sqlite`.
   `onupgradeneeded`.
 
 The tables and object stores hold only ciphertext, opaque ids and a revision: `meta.schema_revision`,
-encrypted `workspaces`, `sessions`, `vault` and (revision 2) `memory` records plus workspace indexes.
-There is **no plaintext title, archive flag or timestamp column**. A database with no revision row is
-_fresh_, not "version 0": it is initialized at the current revision (2) by running steps 1 then 2 in
-one transaction. An older database is migrated forward one step per exclusive transaction; a newer,
-downgraded or invalid revision is refused with `UnsupportedSchemaVersion` and never partially read.
+encrypted `workspaces`, `sessions`, `vault`, `memory` (revision 2), encrypted provider catalog/secret
+rows (revision 3), encrypted attachment manifests/metadata/blobs (revision 4) and append-only
+encrypted `search_audits` (revision 5), plus workspace/session/audit indexes. There is **no plaintext
+title, archive flag, timestamp, endpoint, secret, filename, MIME type, query or page content
+column**. A database with no revision row is _fresh_, not "version 0": it is initialized at the
+current revision (5) by running every step in one transaction. An older database is migrated forward
+one step per exclusive transaction; a newer, downgraded or invalid revision is refused with
+`UnsupportedSchemaVersion` and never partially read.
 
 Session payloads are **Pi JSONL** documents (header plus entries) produced and consumed only through
 the F0 codec, and stored as separate encrypted records. The workspace document holds the session
@@ -198,11 +206,38 @@ JSONL payload. Every record is AES-256-GCM ciphertext with the canonical AAD
 codec, so the core contracts stay the single schema authority. Workspace isolation is part of the
 record identity: a session id is `<workspaceId>/<sessionId>` in the AAD.
 
+Validated provider-hosted search citations are stored only as strict versioned metadata on the
+assistant Pi message (`piMobileCitations`, schema version 1) with title, safe http(s) URL, UTF-16
+span inside the returned text, caller-supplied retrieval time and attribution. Only citations bound
+to actual returned provider sources are persisted; uncited messages omit the key, so text-only
+payloads stay byte-identical. Invalid/unknown/tampered metadata is refused inert on read, survives
+archive/JSONL round trips only when valid, and feeds both the per-message accessible transcript
+source list and the deterministic `citations.md` export. `Search web` is disabled by default, uses
+the approved OpenAI Responses provider-hosted path only, requires explicit per-turn consent and
+disclosure (provider, downstream search service, data sent, cost/retention, bounds), enforces the
+client/provider call/time/byte limits, and is disabled in incognito. The minimal redacted search
+audit lives in the separate revision-5 encrypted `search_audits` table (append-only, opaque
+session/turn refs, provider id, tool/version, timestamp, outcome, bounded counts and cost bucket
+only) and is inspected read-only in the Support/Privacy surface without raw queries, keys or page
+content. Live-provider shape and enforceability remain owner gate **H5**; if bounds cannot be
+enforced the path stays disabled (ADR 0010).
+
 **Port ownership.** `packages/storage/src/ports.ts` declares the neutral interfaces
 (`SQLiteDriver`, `CryptoPort`, `KdfPort`, `SecureKeyStore`, `WorkspaceRepository`,
 `SessionRepository`, `SecretVault`, `Vault`). They live in storage because they name platform
 capabilities; core owns the stored document shapes and policy and never imports storage. This is an
 explicit F1 decision recorded in [ADR 0004](adr/0004-vault.md).
+
+**Native archive save port.** `packages/storage/src/archive/native-save.ts` owns the pure
+orchestration and injectable `NativeArchiveSavePort` for saving previewed `workspace.zip` and
+redacted `support-bundle.zip` bytes into a user-chosen folder. The thin Expo adapter in
+`apps/mobile/lib/native-save.ts` maps it to the already-approved `expo-file-system` 19.0.24
+`Directory.pickDirectoryAsync`, directory listing, `Directory.createFile(...,
+'application/zip')` and `File.write(Uint8Array)` APIs. The picker runs only on explicit user
+confirmation; cancellation is silent, an existing archive name is refused without overwrite,
+post-write existence/size is verified, only a newly created partial file is cleaned up on failure,
+and results/errors carry the archive filename only (never filesystem paths or URIs). Physical
+Android/iOS folder-picker evidence remains gate **H4** and is not claimed.
 
 Stored data is encrypted where DIRECTOR.md requires it: sensitive records at rest, with secrets
 never in plaintext.
@@ -216,9 +251,12 @@ never in plaintext.
   `corpus:generate`, `corpus:check` and `corpus:measure` are the scripts; the page size is 50.
 - **Playwright:** `@playwright/test` is an exact-pinned dev dependency of `apps/web`. The config is
   Chromium-only, one worker, no device projects and no visual snapshots, with `vite preview` on a
-  fixed strict port. Exactly two specs exist: an app-origin assertion and a two-session
-  create/reload/unlock persistence flow. `test:e2e` builds core, storage and the Web app first, so it
-  is self-contained on a clean tree.
+  fixed strict port. Nineteen spec files cover app origin, first run/returning boot, shell/appearance,
+  sessions/projects, providers/models, thinking, streaming, attachments, memory, incognito, local
+  search, privacy/support, import/export transfer, web search consent/citations/audit, PWA shell and
+  the first-family loopback journey (87 Chromium tests in the row-8 run). `test:e2e` builds core,
+  storage and the Web app first, so it is self-contained on a clean tree; fake-provider traffic is
+  bound to declared loopback origins.
 - **Browser provisioning:** the Chromium binary is not an npm dependency; it is installed from the
   Playwright CDN with `corepack pnpm --filter @pi-mobile/web exec playwright install chromium` (add
   `--with-deps` on a fresh Linux host). `onlyBuiltDependencies` stays empty and no `postinstall`
@@ -328,11 +366,16 @@ machine and one policy, but not one key source ([ADR 0004](adr/0004-vault.md)):
   excludes the store from Auto Backup through the `expo-secure-store` plugin
   (`configureAndroidBackup: true`). Hermes has no KDF, so a passphrase envelope is refused on native
   with `VaultUnavailable('no-kdf')` instead of a weaker fallback.
-- **Web: passphrase-derived per launch.** The KEK is PBKDF2-HMAC-SHA-256 (600 000 iterations for
-  new envelopes, never below 100 000) over a random 16-byte salt and wraps the data key. The
-  passphrase is never persisted; the data key lives in page memory for the session. AES-256-GCM comes
-  from WebCrypto. The envelope lives in a dedicated IndexedDB database, separate from the product
-  store.
+- **Web history key (ADR 0006 amendment):** a fresh profile auto-provisions encrypted local
+  history under an origin-scoped, non-extractable history key kept as a handle in IndexedDB; the data
+  key lives only in page memory for the session and no passphrase wizard blocks chat. The history
+  key can never decrypt a persistent provider credential.
+- **Web passphrase vault:** persistent provider keys and optional protected history use a separate
+  passphrase vault. The KEK is PBKDF2-HMAC-SHA-256 (600 000 iterations for new envelopes, never below
+  100 000) over a random 16-byte salt and wraps the data key; the passphrase is never persisted. AES-256-GCM
+  comes from WebCrypto. The envelope lives in a dedicated IndexedDB database, separate from the
+  product store. An existing passphrase vault is detected and kept protected, never auto-converted
+  or mixed with the history key; a temporary chat is offered while it is locked.
 - **Confirmed creation.** Creating a vault requires the exact passphrase confirmation (or the key
   material) before anything is written.
 - **Fail-closed wrong passphrase.** A wrong passphrase is `WrongPassphrase` and nothing is decrypted;
@@ -363,7 +406,7 @@ See [ADR 0003](adr/0003-secret-ref.md).
 
 | Version           | Owner                     | Meaning                                                                                 |
 | ----------------- | ------------------------- | --------------------------------------------------------------------------------------- |
-| Product schema    | `packages/core/contracts` | `schemaVersion: 1` (`PRODUCT_SCHEMA_VERSION`) for workspace/config/catalog documents    |
+| Product schema    | `packages/core/contracts` | `schemaVersion: 2` (`PRODUCT_SCHEMA_VERSION`) for workspace/config/catalog documents    |
 | Pi header         | The Pi session format     | Pi's own `version: 3` in the session header; no Pi tag is encoded in a product contract |
 | Database revision | F1 storage                | The adapter's own migration revision, independent of both above                         |
 
@@ -373,11 +416,17 @@ migration does not change either document contract.
 ## 12. Forward migration, as-shipped fixtures and fail-closed refusal
 
 - **Forward migration only.** A document is upgraded explicitly to the current version and then
-  fully revalidated. The `schemaVersion: 0` → `1` workspace upgrade is the F0 test contract: it
-  copies only the closed v1 allowlist, defaults unknown `trust` to `untrusted` and unknown
-  `memoryScope` to `off`, drops v0-only locations such as `allowLanHttp`, and replaces `policy` with
-  harmless defaults so no v0 document can carry consent, a memory grant or execution permission
-  forward. The input is never mutated. v0 is an upgrade contract, not a claim that v0 shipped.
+  fully revalidated. The shipped `schemaVersion: 1` → `2` workspace upgrade adds the project list,
+  `defaultProjectId`/`lastActiveProjectId` and exactly one `projectId` membership per session entry,
+  creating one renameable "My chats" project per existing workspace and preserving every original
+  field, session index entry and Pi JSONL payload byte-identically; workspaces are never merged by
+  display name. A legacy record read from an unlocked store migrates once and persists atomically
+  against its expected revision; database-structure revisions stay separate from that vault-dependent
+  transform. The `schemaVersion: 0` → `1` workspace upgrade remains the F0 test contract: it copies
+  only the closed v1 allowlist, defaults unknown `trust` to `untrusted` and unknown `memoryScope` to
+  `off`, drops v0-only locations such as `allowLanHttp`, and replaces `policy` with harmless defaults
+  so no v0 document can carry consent, a memory grant or execution permission forward. The input is
+  never mutated. v0 is an upgrade contract, not a claim that v0 shipped.
 - **One as-shipped fixture per persisted shape.** Each shape that can exist on disk keeps a fixture
   of exactly the bytes an earlier release wrote, so an upgrade is tested against real history rather
   than a reconstructed document.
@@ -386,12 +435,15 @@ migration does not change either document contract.
   negative/non-integer version is `invalid-version`. Newer, unknown data is refused, never guessed
   at or partially read. Migrations preserve rows; a failed migration leaves the original intact.
 - **The storage database revision is its own registry.** `packages/storage/src/schema.ts` owns
-  `CURRENT_SUPPORTED_REVISION` (2) and the ordered steps: revision 1 creates `meta`, `workspaces`,
-  `sessions` and `vault`; revision 2 adds the reserved `memory` record and the workspace indexes.
-  A fresh database runs every step in one transaction; an existing one runs each step in its own
-  exclusive transaction; a downgrade, a newer revision or a corrupt stored revision is refused
-  before any step runs. This revision is independent of the product `schemaVersion` and of the Pi
-  header version (§11).
+  `CURRENT_SUPPORTED_REVISION` (5) and the ordered steps: revision 1 creates `meta`, `workspaces`,
+  `sessions` and `vault`; revision 2 adds the reserved `memory` record and the workspace indexes;
+  revision 3 adds the encrypted provider catalog and provider-secret rows; revision 4 adds the
+  encrypted attachment manifest, metadata and blob stores; revision 5 adds the append-only encrypted
+  `search_audits` store. Project metadata stays inside the encrypted workspace document, so it has
+  no plaintext column and no separate database revision. A fresh database runs every step in one
+  transaction; an existing one runs each step in its own exclusive transaction; a downgrade, a newer
+  revision or a corrupt stored revision is refused before any step runs. This revision is independent
+  of the product `schemaVersion` and of the Pi header version (§11).
 
 ## 13. Transport confinement boundary
 
@@ -434,16 +486,25 @@ their specs. The split is deliberate:
   A persistent secret is an encrypted vault row referenced by an opaque `sref_` value, with the
   durable data key kept separately (SecureStore on mobile, passphrase-derived on Web). The reader
   tries the session source first and falls back to the persistent one only on `NotFound`: a locked
-  vault stays `VaultLocked` and never falls back to plaintext.
+  vault stays `VaultLocked` and never falls back to plaintext. Credential bindings are scoped to the
+  canonical endpoint, protocol, provider and credential generation; endpoint/protocol edits detach
+  old refs, clear LAN consent and invalidate pending checks (ADR 0008).
+- **Provider route approval.** OpenAI and Anthropic direct client routes are owner-approved under
+  the convenience-grade user-owned-key model on the isolated Web origin and native, but their route
+  labels state that live platform verification (H5) and native device verification (H4) are pending
+  and that support is not verified. Custom/home OpenAI-compatible servers follow the HTTP/HTTPS/LAN
+  consent policy. No other vendor is approved or advertised.
 
 ## 14. The Web convenience-grade caveat
 
 The Web build is a convenience client, not a hardened local store. A browser cannot offer the same
-key custody as the mobile OS keystore: the passphrase-derived key lives in page memory, XSS and
-browser-extension exposure are outside the app's control, and IndexedDB is not an encrypted database.
-Sensitive workflows should prefer the mobile local-only/locked mode. The Web UI must not imply
-native-grade secrecy, and no claim of PWA installability, device behavior or Hermes runtime is made
-by F0.
+key custody as the mobile OS keystore: the history or passphrase-derived key lives in page memory,
+XSS and browser-extension exposure are outside the app's control, and IndexedDB is not an encrypted
+database. Sensitive workflows should prefer the mobile local-only/locked mode. The Web UI must not
+imply native-grade secrecy. The production PWA shell (manifest, original icons, versioned allowlist
+service worker, `_headers` CSP/referrer/framing/HSTS policy) is built and locally preview-tested, but
+installability, delivered response headers, origin isolation and device behavior remain owner checks
+and are not claimed. Hermes runtime behavior is not observed here.
 
 ## 15. Evidence and gate workflow
 
@@ -451,17 +512,70 @@ Work is evidence-driven and worktree-only:
 
 1. A change is made in the worktree. Contributors and build rows do **not** stage, commit, amend,
    reset, stash, revert or push; the repository owner reviews the index and commits (gate **H1**).
-2. Local checks must pass and **exit on their own**: `lint`, `typecheck`, `test`, `format:check`,
-   `check:docs`, `check:dist`, `check:purity`, `check:process-tree`, `check:expo`, plus the
-   repository/fixture/guard checks once they land. A check that prints a pass and keeps running is a
-   failure.
+2. Local checks must pass and **exit on their own**: `lint`, `typecheck`, `test`,
+   `check:storage-fixtures`, `corpus:check`, `build`, `check:dist`, Web `test:e2e`, `format:check`,
+   `check:docs`, `check:repo`, `check:fixtures`, `check:guards`, `check:purity`,
+   `check:process-tree`, `check:expo`. A check that prints a pass and keeps running is a failure.
 3. A guard failure is fixed at the cause. Weakening a guard, widening an allowlist, skipping a case
    or deleting a negative control is not a fix.
-4. Evidence is recorded in `docs/acceptance/F0.md` with explicit labels for **worktree-only**,
-   **index**, **H2 pending** and **H1 pending**. A not-yet-landed guard is reported as pending,
-   never as passing. Planned evidence is not passed evidence.
-5. Human gates: **H2** is the per-threat disposition of T17/T18/T19; **H3** covers the
-   license/notice and hosted-CI decisions. No waiver for unavailable review.
+4. Evidence is recorded in `docs/acceptance/family-chat.md` (and the earlier F0/F1/R packets) with
+   explicit labels for **worktree-only**, **index**, and **human gate pending**. Planned or pending
+   evidence is not passed evidence.
+5. Human gates: **H1** hygiene/staging, **H2** fresh security review (including the earlier
+   2026-12-22 T17/T18/T19 disposition plus all changes since), **H3** license/notices, remote,
+   hosted-CI and publication rights, **H4** physical Android/iOS device checks, **H5** live-provider
+   platform verification and **H6** family-device home-server verification. No waiver for unavailable
+   review. The redacted owner packet is [`docs/review-packet-h1-h3.md`](review-packet-h1-h3.md) and
+   owner actions are in [`docs/owner-handoff.md`](owner-handoff.md).
 
 The threat model ([`threat-model.md`](../threat-model.md)) records assets, trust boundaries, the
 T1–T19 / I1–I14 catalogue, control, evidence owner and residual risk per row.
+
+## 16. Attachments, portability, release shell and publication
+
+- **Attachments (ADR 0009).** File pickers (browser built-ins; approved `expo-document-picker`
+  14.0.8 on native) feed a pure validation/preview layer: signature/MIME/extension, file count,
+  per-file and aggregate byte/encoded-request budgets, model/protocol capability intersection and
+  explicit resend consent. Selected bytes are encrypted locally outside JSONL with identity-bound
+  AAD and manifest metadata; incognito leaves no durable artifact. Typed parts replace text
+  flattening in transcript/transport encoders; unsupported media (`clip.mp4`, `voice.m4a`) stay
+  blocked or clearly redirected with zero transmission, and any preprocessing is labeled only when
+  approved (generic preprocessing execution stays `false`). No provider upload API or public URL is
+  used.
+- **Portability (plan step 21).** `packages/core/src/portability/**` owns bounded preview-first
+  `workspace.zip` read/write and Pi artifact import through one storage ZIP boundary (`fflate`
+  0.8.4). Paths/versions/duplicates/ratios/CRC/sizes are validated before staging; imported content
+  is sanitized as untrusted data and can never grant trust, tools, LAN consent, endpoint
+  authorization or credentials (credential slots stripped, LAN consent forced off). Workspace
+  `schemaVersion: 2` carries projects and per-session membership; `sessions/*.jsonl` stay exact Pi
+  payloads and unknown lines remain opaque inert data. Export scans free-form entries and final
+  archive bytes, defaults to no secrets, previews what leaves encryption and requires explicit
+  confirmation. Native archive save uses the already-approved `expo-file-system` folder picker as
+  described above; physical device proof is H4-pending.
+- **Search and audit (ADR 0010).** Core owns the versioned skill registry (only
+  `provider-web-search`), consent/bounds policy, returned-source-bound citations, deterministic
+  `citations.md` export and permission-separated audit shape; storage transport owns the single
+  reviewed `openai-responses` `web_search` path and the encrypted append-only audit repository;
+  shells only render/confirm and show read-only redacted audit views. No scraping proxy, hidden
+  second engine, silent retry, arbitrary code or Desktop extension runtime exists.
+- **PWA and headers (plan step 26).** `apps/web/vite.config.ts` uses explicit base `/`; the root
+  entry strips path/query/fragment before render and never puts IDs or content in URLs. The static
+  manifest/icons are original repository assets; `apps/web/pwa/sw-template.js` builds to a
+  versioned content-hashed allowlist-only worker that never intercepts API/auth/upload/export/
+  transcript/provider traffic and never touches product data. `apps/web/public/_headers` supplies
+  the CSP (`connect-src 'self' https:`, `frame-ancestors 'none'`), no-referrer, nosniff, framing,
+  COOP/CORP, Permissions-Policy, HSTS and cache rules; meta CSP cannot supply frame-ancestors,
+  X-Frame-Options or HSTS, so actual delivered headers remain owner/deployment evidence. See
+  [`docs/pwa-shell.md`](pwa-shell.md) and [`docs/pwa-assets.md`](pwa-assets.md).
+- **Publication workflow (plan step 29, ADR 0011).** `.github/workflows/ci.yml` remains read-only.
+  `.github/workflows/publish.yml` is manual-dispatch only on `refs/heads/master`, uses `contents:
+read`, the reviewed full-SHA action pins, exact Node/pnpm, frozen install, serial offline checks,
+  Chromium e2e, read-only build, `check:dist` and `tooling/check-release-artifact.mjs` full-content
+  digest scan. A separate secret-free step installs the exact CI-only pin `wrangler@4.128.0` into an
+  isolated `$RUNNER_TEMP` prefix and verifies its version and no manifest/lockfile change; the final
+  deploy step is the only one referencing `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` and calls
+  the pinned binary directly with `WRANGLER_SEND_METRICS=false`. The workflow and
+  [`docs/publication-runbook.md`](publication-runbook.md) have **not** been run; the target is the
+  isolated Cloudflare Pages Direct Upload project `pi-mobile` at `https://pi-mobile.pages.dev` on the
+  owner zero-cost account, and publication/rollback/incident steps remain owner-only. Hosted CI has
+  not been verified.

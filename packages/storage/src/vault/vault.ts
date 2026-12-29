@@ -23,6 +23,7 @@ import type {
   CryptoPort,
   EncryptedRecord,
   KdfPort,
+  HistoryKeyStore,
   SecretVault,
   SecureKeyStore,
   Vault,
@@ -49,6 +50,7 @@ import {
   parseVaultEnvelope,
   serializeVaultEnvelope,
   type EnvelopeCiphertext,
+  type HistoryKeyVaultEnvelope,
   type PassphraseVaultEnvelope,
   type SecureStoreVaultEnvelope,
   type VaultEnvelope,
@@ -155,6 +157,8 @@ export interface VaultDependencies {
   readonly kdf?: KdfPort | undefined;
   /** SecureStore-backed data key (mobile). */
   readonly keyStore?: SecureKeyStore | undefined;
+  /** Handle-based origin history key (Web, ADR 0006). */
+  readonly historyKeys?: HistoryKeyStore | undefined;
   /** Envelope/protected-record persistence. */
   readonly persistence?: VaultPersistence | undefined;
 }
@@ -190,6 +194,7 @@ export class VaultImpl implements Vault {
   private readonly dependencies: VaultDependencies;
   private envelopeValue: VaultEnvelope | undefined;
   private dataKeyValue: Uint8Array | undefined;
+  private historyHandleValue: string | undefined;
   private stateValue: VaultState = 'new';
 
   constructor(dependencies: VaultDependencies = {}) {
@@ -229,7 +234,9 @@ export class VaultImpl implements Vault {
     const persistence = this.requirePersistence();
 
     let envelope: VaultEnvelope;
-    let dataKey: Uint8Array;
+    let dataKey: Uint8Array | undefined;
+    let historyHandle: string | undefined;
+    let historyKeyCreated = false;
 
     if (options.keySource === 'passphrase') {
       assertPassphrasePolicy(options.passphrase);
@@ -277,7 +284,7 @@ export class VaultImpl implements Vault {
         verifier,
       };
       envelope = passphraseEnvelope;
-    } else {
+    } else if (options.keySource === 'secure-store') {
       const keyStore = this.requireKeyStore();
       if (options.keyHandle.length === 0) {
         throw new VaultConfirmationError('create');
@@ -292,6 +299,38 @@ export class VaultImpl implements Vault {
       };
       envelope = secureStoreEnvelope;
       await keyStore.set(options.keyHandle, dataKey);
+    } else {
+      const historyKeys = this.requireHistoryKeys();
+      if (options.keyHandle.length === 0) {
+        throw new VaultConfirmationError('create');
+      }
+      // Key creation is idempotent and race-safe: an interrupted previous
+      // attempt reuses the existing non-extractable handle instead of
+      // replacing it. Only a record this call created is removed on failure.
+      const outcome = await historyKeys.create(options.keyHandle);
+      historyKeyCreated = outcome.created;
+      let verifier: EnvelopeCiphertext;
+      try {
+        const encrypted = await historyKeys.encrypt({
+          handle: options.keyHandle,
+          plaintext: VAULT_VERIFIER_CHECK_VALUE,
+          aad: utf8(VAULT_VERIFIER_AAD),
+        });
+        verifier = encodeEnvelopeCiphertext(encrypted);
+      } catch (error) {
+        if (outcome.created) {
+          await historyKeys.delete(options.keyHandle).catch(() => undefined);
+        }
+        throw error;
+      }
+      const historyEnvelope: HistoryKeyVaultEnvelope = {
+        version: VAULT_ENVELOPE_VERSION,
+        keySource: 'history-key',
+        keyHandle: options.keyHandle,
+        verifier,
+      };
+      envelope = historyEnvelope;
+      historyHandle = options.keyHandle;
     }
 
     try {
@@ -299,12 +338,19 @@ export class VaultImpl implements Vault {
     } catch (error) {
       if (envelope.keySource === 'secure-store') {
         await this.dependencies.keyStore?.delete(envelope.keyHandle);
+      } else if (
+        envelope.keySource === 'history-key' &&
+        historyKeyCreated &&
+        historyHandle !== undefined
+      ) {
+        await this.dependencies.historyKeys?.delete(historyHandle).catch(() => undefined);
       }
       zeroize(dataKey);
       throw error;
     }
     this.envelopeValue = envelope;
     this.dataKeyValue = dataKey;
+    this.historyHandleValue = historyHandle;
     this.stateValue = 'unlocked';
   }
 
@@ -357,6 +403,24 @@ export class VaultImpl implements Vault {
       return;
     }
 
+    if (envelope.keySource === 'history-key') {
+      if (options.keySource !== 'history-key') {
+        throw new VaultCorrupted();
+      }
+      const historyKeys = this.requireHistoryKeys();
+      if (!(await historyKeys.has(envelope.keyHandle))) {
+        throw new VaultUnavailable('missing-key');
+      }
+      await this.verifyHistoryHandle(historyKeys, envelope.keyHandle, envelope.verifier);
+      this.historyHandleValue = envelope.keyHandle;
+      this.dataKeyValue = undefined;
+      this.stateValue = 'unlocked';
+      return;
+    }
+
+    if (envelope.keySource !== 'secure-store') {
+      throw new VaultCorrupted();
+    }
     if (options.keySource !== 'secure-store') {
       throw new VaultCorrupted();
     }
@@ -371,13 +435,15 @@ export class VaultImpl implements Vault {
     }
     await this.verifyDataKey(crypto, dataKey, envelope.verifier);
     this.dataKeyValue = dataKey;
+    this.historyHandleValue = undefined;
     this.stateValue = 'unlocked';
   }
 
-  /** Zero-fill and drop the data key. Later operations fail `VaultLocked`. */
+  /** Zero-fill and drop the live key. Later operations fail `VaultLocked`. */
   lock(): void {
     zeroize(this.dataKeyValue);
     this.dataKeyValue = undefined;
+    this.historyHandleValue = undefined;
     this.stateValue = this.envelopeValue === undefined ? 'new' : 'locked';
   }
 
@@ -402,25 +468,53 @@ export class VaultImpl implements Vault {
     if (envelope?.keySource === 'secure-store' && keyStore === undefined) {
       throw new VaultUnavailable('missing-key');
     }
+    const historyKeys = this.dependencies.historyKeys;
+    if (envelope?.keySource === 'history-key' && historyKeys === undefined) {
+      throw new VaultUnavailable('missing-key');
+    }
 
     await persistence.clear();
     if (envelope?.keySource === 'secure-store' && keyStore !== undefined) {
       await keyStore.delete(envelope.keyHandle);
     }
+    if (envelope?.keySource === 'history-key' && historyKeys !== undefined) {
+      await historyKeys.delete(envelope.keyHandle);
+    }
 
     zeroize(this.dataKeyValue);
     this.dataKeyValue = undefined;
+    this.historyHandleValue = undefined;
     this.envelopeValue = undefined;
     this.stateValue = 'new';
   }
 
   async encrypt(input: VaultEncryptInput): Promise<EncryptedRecord> {
+    if (this.envelopeValue?.keySource === 'history-key') {
+      const historyKeys = this.requireHistoryKeys();
+      const handle = this.requireHistoryHandle();
+      return historyKeys.encrypt({ handle, plaintext: input.plaintext, aad: input.aad });
+    }
     const key = this.requireDataKey();
     const crypto = this.requireCrypto();
     return crypto.encrypt({ key, plaintext: input.plaintext, aad: input.aad });
   }
 
   async decrypt(input: VaultDecryptInput): Promise<Uint8Array> {
+    if (this.envelopeValue?.keySource === 'history-key') {
+      const historyKeys = this.requireHistoryKeys();
+      const handle = this.requireHistoryHandle();
+      try {
+        return await historyKeys.decrypt({
+          handle,
+          nonce: input.nonce,
+          ciphertext: input.ciphertext,
+          tag: input.tag,
+          aad: input.aad,
+        });
+      } catch {
+        throw new RecordAuthenticationFailed();
+      }
+    }
     const key = this.requireDataKey();
     const crypto = this.requireCrypto();
     try {
@@ -442,6 +536,22 @@ export class VaultImpl implements Vault {
       throw new VaultLocked();
     }
     return key;
+  }
+
+  private requireHistoryHandle(): string {
+    const handle = this.historyHandleValue;
+    if (handle === undefined) {
+      throw new VaultLocked();
+    }
+    return handle;
+  }
+
+  private requireHistoryKeys(): HistoryKeyStore {
+    const historyKeys = this.dependencies.historyKeys;
+    if (historyKeys === undefined) {
+      throw new VaultUnavailable('missing-key');
+    }
+    return historyKeys;
   }
 
   private requireCrypto(): CryptoPort {
@@ -486,6 +596,28 @@ export class VaultImpl implements Vault {
       aad: utf8(VAULT_VERIFIER_AAD),
     });
     return encodeEnvelopeCiphertext(verifier);
+  }
+
+  private async verifyHistoryHandle(
+    historyKeys: HistoryKeyStore,
+    handle: string,
+    verifier: EnvelopeCiphertext,
+  ): Promise<void> {
+    let check: Uint8Array;
+    try {
+      check = await historyKeys.decrypt({
+        handle,
+        ...decodeEnvelopeCiphertext(verifier),
+        aad: utf8(VAULT_VERIFIER_AAD),
+      });
+    } catch {
+      throw new VaultCorrupted();
+    }
+    const matches = equalBytes(check, VAULT_VERIFIER_CHECK_VALUE);
+    zeroize(check);
+    if (!matches) {
+      throw new VaultCorrupted();
+    }
   }
 
   private async verifyDataKey(

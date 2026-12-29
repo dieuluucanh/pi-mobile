@@ -347,6 +347,33 @@ describe('chatReadinessNoticeKey', () => {
     ).toBe('chat.reconnectNotice');
     expect(
       chatReadinessNoticeKey({
+        state: 'reconnect',
+        reason: 'credential-unavailable',
+        action: 'reconnect',
+        providerId: 'provider-a',
+        target: null,
+      }),
+    ).toBe('chat.disconnectedNotice');
+    expect(
+      chatReadinessNoticeKey({
+        state: 'reconnect',
+        reason: 'credential-pending',
+        action: 'reconnect',
+        providerId: 'provider-a',
+        target: null,
+      }),
+    ).toBe('chat.credentialPendingNotice');
+    expect(
+      chatReadinessNoticeKey({
+        state: 'reconnect',
+        reason: 'credential-failed',
+        action: 'reconnect',
+        providerId: 'provider-a',
+        target: null,
+      }),
+    ).toBe('chat.credentialFailedNotice');
+    expect(
+      chatReadinessNoticeKey({
         state: 'blocked',
         reason: 'lan-consent-required',
         action: 'grant-lan-consent',

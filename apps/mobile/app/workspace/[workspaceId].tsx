@@ -9,24 +9,34 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, Switch, View } from 'react-native';
 import {
+  activeProjectIdForWorkspace,
   buildMemoryContext,
   chatReadinessNoticeKey,
   createChatSession,
+  createProject,
+  deleteProject,
   encodeSessionPayload,
   memoryDocumentSource,
+  projectErrorKey,
+  renameProject,
   resolveChatReadiness,
   resolveMemoryAccess,
   scanMemoryRecords,
+  selectProject,
+  setProjectArchived,
   t,
   type ChatReadiness,
   type ConfigCatalog,
+  type DeleteProjectSessionsChoice,
   type MemoryContext,
   type MessageKey,
+  type ProjectOperationResult,
   type UseCaseId,
   type WorkspaceDocument,
 } from '@pi-mobile/core';
 import type { StoredWorkspace } from '@pi-mobile/storage';
 
+import { ProjectsPanel } from '../../components/ProjectsPanel';
 import { SessionList } from '../../components/SessionList';
 import { SearchPanel } from '../../components/SearchPanel';
 import { mobileErrorMessageKey } from '../../components/Errors';
@@ -62,6 +72,9 @@ export default function WorkspaceDetailScreen() {
   const [includeGlobal, setIncludeGlobal] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectError, setProjectError] = useState<MessageKey | null>(null);
+  const [projectStatus, setProjectStatus] = useState<MessageKey | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
   // Synchronous double-tap guard: a second tap during the fresh
@@ -71,6 +84,10 @@ export default function WorkspaceDetailScreen() {
     `workspace:${workspaceId ?? 'none'}:${errorKey ?? 'ok'}`,
   );
 
+  const activeProjectId =
+    workspace === null
+      ? null
+      : (activeProjectIdForWorkspace(workspace.document) ?? workspace.document.defaultProjectId);
   const memoryCeiling = workspace?.document.memoryScope ?? 'off';
   const memoryRequest = workspace?.document.memory ?? 'off';
   // "Policy allows" means the request would reach global if explicitly
@@ -173,6 +190,80 @@ export default function WorkspaceDetailScreen() {
     return null;
   }
 
+  /** Apply one pure project operation against a fresh re-read and persist it. */
+  async function applyProjectMutation<T extends { readonly document: WorkspaceDocument }>(
+    operation: (fresh: WorkspaceDocument) => ProjectOperationResult<T>,
+    options: {
+      readonly successKey?: MessageKey;
+      readonly deleteSessionIds?: (result: T) => readonly string[];
+    } = {},
+  ): Promise<void> {
+    if (storage === null || workspaceId === undefined || busy) {
+      return;
+    }
+    setProjectBusy(true);
+    setProjectError(null);
+    setProjectStatus(null);
+    try {
+      const fresh = await storage.store.get(workspaceId);
+      const result = operation(fresh.document);
+      if (!result.ok) {
+        setProjectError(projectErrorKey(result.error.code));
+        return;
+      }
+      const deletedIds = options.deleteSessionIds?.(result) ?? [];
+      if (deletedIds.length > 0) {
+        await storage.store.updateWithSessionDeletions(result.document, fresh.revision, deletedIds);
+      } else {
+        await storage.store.update(result.document, fresh.revision);
+      }
+      setWorkspace(await storage.store.get(workspaceId));
+      setRefreshToken((value) => value + 1);
+      if (options.successKey !== undefined) {
+        setProjectStatus(options.successKey);
+      }
+    } catch (error) {
+      setProjectError(mobileErrorMessageKey(error));
+    } finally {
+      setProjectBusy(false);
+    }
+  }
+
+  function handleCreateProject(name: string): void {
+    void applyProjectMutation(
+      (fresh) => createProject(fresh, { projectId: createId(), name, select: true }),
+      {
+        successKey: 'project.created',
+      },
+    );
+  }
+
+  function handleRenameProject(projectId: string, name: string): void {
+    void applyProjectMutation((fresh) => renameProject(fresh, projectId, name), {
+      successKey: 'project.saved',
+    });
+  }
+
+  function handleSelectProject(projectId: string): void {
+    void applyProjectMutation((fresh) => selectProject(fresh, projectId));
+  }
+
+  function handleSetProjectArchived(projectId: string, archived: boolean): void {
+    void applyProjectMutation((fresh) => setProjectArchived(fresh, projectId, archived), {
+      successKey: 'project.saved',
+    });
+  }
+
+  function handleDeleteProject(projectId: string, sessions?: DeleteProjectSessionsChoice): void {
+    void applyProjectMutation(
+      (fresh) => deleteProject(fresh, { projectId, ...(sessions ? { sessions } : {}) }),
+      {
+        successKey: 'project.deleted',
+        deleteSessionIds: (result) => result.deletedSessionIds,
+      },
+    );
+  }
+
   function handleCreateSession(): void {
     if (
       storage === null ||
@@ -194,9 +285,13 @@ export default function WorkspaceDetailScreen() {
         }
         // The same shared resolver every other consumer uses: an invalid
         // saved reference refuses here, before any write or request.
+        const targetProjectId =
+          activeProjectIdForWorkspace(fresh.workspace.document) ??
+          fresh.workspace.document.defaultProjectId;
         const decision = resolveChatReadiness({
           workspace: fresh.workspace.document,
           catalog: fresh.catalog,
+          projectId: targetProjectId,
           secrets: (provider) =>
             providerHasSecret(provider)
               ? { available: true }
@@ -213,6 +308,7 @@ export default function WorkspaceDetailScreen() {
         const chat = createChatSession({
           workspace: fresh.workspace.document,
           catalog: fresh.catalog,
+          projectId: targetProjectId,
           useCaseId,
           sessionId,
           createdAt: now,
@@ -227,6 +323,7 @@ export default function WorkspaceDetailScreen() {
           sessionId,
           payload: encoded.value,
           now,
+          projectId: targetProjectId,
         });
         // The create rewrote the workspace session index and raised its
         // revision: resync from the store, never from the pre-write read.
@@ -269,9 +366,13 @@ export default function WorkspaceDetailScreen() {
         if (fresh === null) {
           return;
         }
+        const targetProjectId =
+          activeProjectIdForWorkspace(fresh.workspace.document) ??
+          fresh.workspace.document.defaultProjectId;
         const decision = resolveChatReadiness({
           workspace: fresh.workspace.document,
           catalog: fresh.catalog,
+          projectId: targetProjectId,
           secrets: (provider) =>
             providerHasSecret(provider)
               ? { available: true }
@@ -286,6 +387,7 @@ export default function WorkspaceDetailScreen() {
         const chat = createChatSession({
           workspace: fresh.workspace.document,
           catalog: fresh.catalog,
+          projectId: targetProjectId,
           useCaseId,
           sessionId,
           createdAt: currentTimestamp(),
@@ -360,10 +462,26 @@ export default function WorkspaceDetailScreen() {
       ) : (
         <>
           <Panel>
+            <ProjectsPanel
+              workspace={workspace.document}
+              activeProjectId={activeProjectId ?? workspace.document.defaultProjectId}
+              busy={projectBusy || busy}
+              errorKey={projectError}
+              statusKey={projectStatus}
+              onCreate={handleCreateProject}
+              onRename={handleRenameProject}
+              onSelect={handleSelectProject}
+              onSetArchived={handleSetProjectArchived}
+              onDelete={handleDeleteProject}
+            />
+          </Panel>
+
+          <Panel>
             <SessionList
               workspaceId={workspaceId}
               repository={storage!.store}
               activeSessionId={null}
+              projectId={activeProjectId ?? workspace.document.defaultProjectId}
               refreshToken={refreshToken}
               onSelect={(sessionId) => {
                 router.push(`/session/${workspaceId}/${sessionId}`);

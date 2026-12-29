@@ -38,6 +38,7 @@ import { classifyEndpoint } from '../endpoints/classify.js';
 import type { MessageKey } from '../i18n/messages.js';
 import type { ModelChoice } from '../providers/picker.js';
 import type { TransportThinking } from '../transport/port.js';
+import { resolveCapabilityThinking, resolveModelCapabilities } from '../providers/capabilities.js';
 
 /** Effective chat target: the only provider record a send may use. */
 export interface ChatTarget {
@@ -70,7 +71,11 @@ export type ChatCredentialState =
   | { readonly available: true }
   | {
       readonly available: false;
-      readonly reason: 'credential-unavailable' | 'session-ref-expired';
+      readonly reason:
+        | 'credential-unavailable'
+        | 'session-ref-expired'
+        | 'credential-pending'
+        | 'credential-failed';
     };
 
 export type ChatSecretProbe = (provider: ProviderDocument) => ChatCredentialState;
@@ -78,8 +83,12 @@ export type ChatSecretProbe = (provider: ProviderDocument) => ChatCredentialStat
 export interface ResolveChatReadinessInput {
   readonly workspace: WorkspaceDocument;
   readonly catalog: ConfigCatalog;
+  /** Active project whose defaults overlay the workspace layer. */
+  readonly projectId?: string;
   /** Session-level choice; replaces the workspace selection as a unit. */
   readonly sessionChoice?: ModelChoice | null;
+  /** Optional thinking override recovered separately from Pi entries. */
+  readonly sessionThinking?: ThinkingConfig | null;
   /** Optional credential probe, consulted only once a target would be ready. */
   readonly secrets?: ChatSecretProbe | null;
 }
@@ -118,6 +127,8 @@ export interface ChatReadinessReconnect {
     | 'model-deleted'
     | 'credential-unavailable'
     | 'session-ref-expired'
+    | 'credential-pending'
+    | 'credential-failed'
     | 'selection-invalid';
   readonly action: 'reconnect';
   /** Saved opaque provider id the broken reference pointed at, or `null`. */
@@ -215,11 +226,11 @@ export function resolveChatReadiness(input: ResolveChatReadinessInput): ChatRead
     catalog.models.find((model) => model.provider === selectedProviderId) ??
     (catalog.models[0] as ModelDocument);
   const session: {
-    schemaVersion: 1;
+    schemaVersion: 2;
     provider?: string;
     model?: { provider: string; model: string };
     thinking?: ThinkingConfig;
-  } = { schemaVersion: 1 };
+  } = { schemaVersion: 2 };
   if (workspace.provider === null || workspace.provider === undefined) {
     session.provider = selectedProviderId;
   }
@@ -233,8 +244,16 @@ export function resolveChatReadiness(input: ResolveChatReadinessInput): ChatRead
       session.thinking = sessionChoice.thinking;
     }
   }
+  if (input.sessionThinking !== undefined && input.sessionThinking !== null) {
+    session.thinking = input.sessionThinking;
+  }
 
-  const resolved = resolveConfig({ workspace, catalog, session });
+  const resolved = resolveConfig({
+    workspace,
+    catalog,
+    ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+    session,
+  });
   if (!resolved.ok || resolved.value.provider === null || resolved.value.model === null) {
     // A reference that exists but cannot resolve as a unit (incompatible
     // provider/model combination) is a reconnect for the saved provider.
@@ -282,7 +301,25 @@ export function resolveChatReadiness(input: ResolveChatReadinessInput): ChatRead
     }
   }
 
+  const capabilities = resolveModelCapabilities(provider, model);
   const thinking = resolved.value.thinking;
+  const thinkingRequest: ThinkingConfig =
+    thinking.enabled && thinking.level !== null
+      ? { enabled: true, level: thinking.level }
+      : { enabled: false };
+  const resolvedThinking = resolveCapabilityThinking(capabilities, thinkingRequest);
+  const targetThinking: TransportThinking = {
+    enabled: resolvedThinking.enabled,
+    ...(resolvedThinking.mode === 'off'
+      ? {
+          mode: 'off' as const,
+          ...(resolvedThinking.level === undefined ? {} : { level: resolvedThinking.level }),
+        }
+      : resolvedThinking.mode === 'enabled' && resolvedThinking.level !== undefined
+        ? { level: resolvedThinking.level }
+        : {}),
+    ...(resolvedThinking.invalid ? { invalid: true } : {}),
+  };
   const provenance: ChatSelectionProvenance =
     sessionChoice !== null
       ? 'session'
@@ -297,10 +334,7 @@ export function resolveChatReadiness(input: ResolveChatReadinessInput): ChatRead
     target: Object.freeze({
       provider,
       model,
-      thinking: Object.freeze({
-        enabled: thinking.enabled,
-        ...(thinking.enabled && thinking.level !== null ? { level: thinking.level } : {}),
-      }),
+      thinking: Object.freeze(targetThinking),
       origin: classified.origin,
     }),
     selection: provenance,
@@ -348,7 +382,17 @@ export function chatReadinessNoticeKey(readiness: ChatReadiness): MessageKey | n
     case 'needs-provider':
       return readiness.reason === 'no-provider' ? 'chat.noProviderNotice' : 'chat.noModelNotice';
     case 'reconnect':
-      return 'chat.reconnectNotice';
+      switch (readiness.reason) {
+        case 'credential-pending':
+          return 'chat.credentialPendingNotice';
+        case 'credential-failed':
+          return 'chat.credentialFailedNotice';
+        case 'credential-unavailable':
+        case 'session-ref-expired':
+          return 'chat.disconnectedNotice';
+        default:
+          return 'chat.reconnectNotice';
+      }
     case 'blocked':
       return readiness.reason === 'lan-consent-required'
         ? 'chat.lanConsentNotice'

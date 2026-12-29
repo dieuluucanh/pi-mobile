@@ -14,6 +14,7 @@
  */
 
 import type {
+  CapabilityEvidenceEntry,
   ConfigCatalog,
   ModelDocument,
   ProviderDocument,
@@ -26,7 +27,14 @@ import {
   type SecretSource,
 } from '../transport/credentials.js';
 import { createTransportError, type TransportError } from '../transport/errors.js';
-import { mergeModelCapabilities } from './rules.js';
+import {
+  capabilityEvidenceEntry,
+  capabilityEvidenceFor,
+  modelWireId,
+  upsertCapabilityEvidence,
+  type CapabilityEvidenceTuple,
+} from './model-identity.js';
+import { mergeModelCapabilities, normalizeProviderEndpoint, providerCheckKey } from './rules.js';
 
 /** The endpoint's metadata response is bounded to this many models. */
 export const PROVIDER_PROBE_MAX_MODELS = 200 as const;
@@ -94,6 +102,12 @@ export interface ProviderProbeDependencies {
   readonly now: () => number;
   /** True only when the most recent explicit Test succeeded. */
   readonly testPassed: boolean;
+  /**
+   * Optional check key captured when Test succeeded. When present, Probe
+   * refuses before reading a secret or sending anything if the current
+   * provider/model configuration no longer matches it.
+   */
+  readonly testedCheckKey?: string;
 }
 
 export interface ProviderProbeSuccess {
@@ -132,7 +146,7 @@ function failure(
 
 function emptyCatalog(provider: ProviderDocument, model: ModelDocument | null): ConfigCatalog {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     providers: [provider],
     models: model === null ? [] : [model],
   };
@@ -145,7 +159,11 @@ function emptyCatalog(provider: ProviderDocument, model: ModelDocument | null): 
  * they are treated as unresolved for the merge and restored when the endpoint
  * reports nothing. A user-sourced model is returned unchanged.
  */
-function applyReport(model: ModelDocument, report: ProviderMetadataModel): ModelDocument {
+function applyReport(
+  model: ModelDocument,
+  report: ProviderMetadataModel,
+  tuple: CapabilityEvidenceTuple,
+): ModelDocument {
   if (model.source === 'user') {
     return model;
   }
@@ -165,14 +183,48 @@ function applyReport(model: ModelDocument, report: ProviderMetadataModel): Model
 
   const contextWindow = merged.contextWindow ?? model.contextWindow;
   const maxOutputTokens = merged.maxOutputTokens ?? model.maxOutputTokens;
+
+  const additions: CapabilityEvidenceEntry[] = [];
+  const existingContext = capabilityEvidenceFor(model, tuple, 'contextWindow');
+  if (existingContext?.source !== 'user') {
+    if (report.contextWindow !== undefined) {
+      additions.push(
+        capabilityEvidenceEntry(tuple, 'contextWindow', 'probed', report.contextWindow),
+      );
+    } else if (existingContext === null) {
+      additions.push(capabilityEvidenceEntry(tuple, 'contextWindow', 'unknown'));
+    }
+  }
+  const existingOutput = capabilityEvidenceFor(model, tuple, 'maxOutputTokens');
+  if (existingOutput?.source !== 'user') {
+    if (report.maxOutputTokens !== undefined) {
+      additions.push(
+        capabilityEvidenceEntry(tuple, 'maxOutputTokens', 'probed', report.maxOutputTokens),
+      );
+    } else if (existingOutput === null) {
+      additions.push(capabilityEvidenceEntry(tuple, 'maxOutputTokens', 'unknown'));
+    }
+  }
+
   if (
     contextWindow === model.contextWindow &&
     maxOutputTokens === model.maxOutputTokens &&
-    merged.source === model.source
+    merged.source === model.source &&
+    additions.length === 0
   ) {
     return model;
   }
-  return { ...model, contextWindow, maxOutputTokens, source: merged.source };
+  const nextEvidence =
+    additions.length === 0
+      ? model.capabilityEvidence
+      : [...upsertCapabilityEvidence(model.capabilityEvidence, additions)];
+  return {
+    ...model,
+    contextWindow,
+    maxOutputTokens,
+    source: merged.source,
+    ...(nextEvidence === undefined ? {} : { capabilityEvidence: nextEvidence }),
+  };
 }
 
 /**
@@ -186,7 +238,8 @@ function applyReport(model: ModelDocument, report: ProviderMetadataModel): Model
 export async function probeProvider(
   dependencies: ProviderProbeDependencies,
 ): Promise<ProviderProbeResult> {
-  const { config, secretSource, metadata, catalog, signal, now, testPassed } = dependencies;
+  const { config, secretSource, metadata, catalog, signal, now, testPassed, testedCheckKey } =
+    dependencies;
 
   if (!testPassed) {
     return failure(
@@ -211,6 +264,17 @@ export async function probeProvider(
     return failure(createTransportError('EndpointDenied'), origin, 0);
   }
 
+  if (testedCheckKey !== undefined) {
+    const currentKey = providerCheckKey(provider, config.model);
+    if (!currentKey.ok || currentKey.value !== testedCheckKey) {
+      return failure(
+        { code: 'ProbeRequiresTest', message: 'A successful Test is required before probing.' },
+        null,
+        0,
+      );
+    }
+  }
+
   const resolved = await resolveProviderCredentials(provider, secretSource);
   if (!resolved.ok) {
     return failure(resolved.error, origin, 0);
@@ -233,12 +297,21 @@ export async function probeProvider(
   }
 
   const reported = outcome.models.slice(0, PROVIDER_PROBE_MAX_MODELS);
-  const byId = new Map<string, ProviderMetadataModel>();
+  const byWireId = new Map<string, ProviderMetadataModel>();
   for (const model of reported) {
-    if (!byId.has(model.id)) {
-      byId.set(model.id, model);
+    if (!byWireId.has(model.id)) {
+      byWireId.set(model.id, model);
     }
   }
+
+  const normalizedEndpoint = normalizeProviderEndpoint(provider.baseUrl, {
+    path: ['baseUrl'],
+  });
+  const evidenceTuple: CapabilityEvidenceTuple = {
+    protocol: provider.api,
+    endpoint: normalizedEndpoint.ok ? normalizedEndpoint.value : provider.baseUrl,
+    model: '',
+  };
 
   const snapshot = await catalog.get();
   const base = snapshot?.catalog ?? emptyCatalog(provider, config.model);
@@ -248,11 +321,11 @@ export async function probeProvider(
     if (model.provider !== provider.id) {
       return model;
     }
-    const report = byId.get(model.id);
+    const report = byWireId.get(modelWireId(model));
     if (report === undefined) {
       return model;
     }
-    const next = applyReport(model, report);
+    const next = applyReport(model, report, { ...evidenceTuple, model: modelWireId(model) });
     if (next !== model) {
       updatedModels.push(model.id);
     }

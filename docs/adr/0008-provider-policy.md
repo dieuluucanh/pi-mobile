@@ -8,7 +8,7 @@
   `apps/web/src/lib/transport.ts`, `apps/mobile/app/providers`, `apps/mobile/components/ProviderForm.tsx`,
   `apps/mobile/lib`)
 - **Related:** `docs/adr/0003-secret-ref.md`, `docs/adr/0005-transport-peer-policy.md`
-  (**Proposed** — its disposition is recorded in Decision 8 below), `docs/adr/0004-vault.md`,
+  (**Accepted** — separately recorded in Entry 20), `docs/adr/0004-vault.md`,
   `docs/plans/family-chat-production.md` §"Paid services and the home AI server",
   `packages/storage/src/transport/{provider-check,peer,policy}.ts`, `docs/capability-matrix.md`,
   `docs/architecture.md` §5/§12, `threat-model.md`, `docs/acceptance/family-chat.md` (Entry 2),
@@ -28,7 +28,7 @@ the ID schema, and Probe cannot populate an empty catalog.
 This ADR proposes the remaining policy so steps 9, 15–18 can be built against one recorded answer.
 It is a proposal; each item is independently rejectable, and nothing here is approved by drafting it.
 
-## Decision (proposed — pending the owner's recorded disposition)
+## Decision (approved — owner disposition recorded 2026-12-28)
 
 1. **Destination binding is canonical and total.** A provider's identity for credential and
    check-state purposes is the tuple **(canonical endpoint URL including scheme, host, port and
@@ -124,8 +124,8 @@ the injected two-origin failing tests.)
   confirmation UX with new persistence, any new network operation, credential-lifetime changes.
 - **Continues:** the current `Test → Probe` rule and manual provider form unchanged; steps 4–7 and
   13–14; offline fake-transport coverage of the existing form and transport (plan step 9's test
-  scaffolding may land as failing regressions without changing behavior); ADR 0005 stays Proposed
-  and continues to describe the code that exists.
+  scaffolding may land as failing regressions without changing behavior); ADR 0005 was accepted as
+  written on 2026-12-28 (Entry 20) and describes the code that exists.
 
 ## Approval
 
@@ -133,6 +133,15 @@ the injected two-origin failing tests.)
 accepting ADR 0005 as written; see `docs/acceptance/family-chat.md` Entry 20. Vendor guidance links
 cited at drafting time remain protocol references; direct browser routes for paid vendors and live
 route proof still require explicit per-vendor approval/verification and are not inferred here.
+
+**Owner-delegated route approval (recorded in `docs/acceptance/family-chat.md` Entry 35):**
+**OpenAI and Anthropic** direct client routes are approved on Web (isolated origin
+`https://pi-mobile.pages.dev`) and native under the convenience-grade user-owned-key model:
+session-only by default, no shared or embedded key, no relay, explicit key-safety disclosure and the
+isolated-origin caveat. Their advertised route status stays honest that live/platform verification
+(H5) is still pending before claiming verified support. Home/custom OpenAI-compatible servers may
+be configured under the existing ADR 0005/0008 HTTP/HTTPS/LAN consent policy. No other vendors are
+approved. ADR 0005 remains accepted as written.
 
 ## Alternatives not taken
 

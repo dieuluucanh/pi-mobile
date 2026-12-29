@@ -26,6 +26,10 @@
  *   `reasoning: { effort, summary: 'auto' }` only when thinking is enabled, a
  *   level is resolved and the model declares that level. `summary: 'auto'` is
  *   what makes the provider emit the reasoning-summary deltas decoded below.
+ *   When (and only when) the dedicated per-turn policy approved the one
+ *   reviewed web-search skill, the body also carries `tools: [{ type:
+ *   'web_search' }]` and `max_tool_calls: 5`; text-only bodies stay
+ *   byte-compatible and never include either field;
  *
  * Stream decoding:
  * - `response.created` / `response.in_progress` -> `start`;
@@ -38,8 +42,18 @@
  * - `response.failed` -> terminal `error` (`HttpStatus` when the carried error
  *   has a valid numeric status, otherwise `Network`);
  * - `error` -> terminal `error` from its error object;
- * - `response.output_item.*`, `response.content_part.*`, the `*.done` events
- *   and unknown event types are ignored;
+ * - `response.web_search_call.*` / `web_search_call` output items emit a
+ *   bounded `search-status: searching` and enforce the client-side cap;
+ *   `response.output_text.annotation.added` and completed `output` message
+ *   annotations become validated `source-annotation` events bound to returned
+ *   text, deduped across stream/completed output; fabricated, unsafe or
+ *   malformed citations/tool events fail closed (`MalformedStream`);
+ * - a search that completes with no citation emits `no-sources`; an aborted
+ *   or early-closed search emits `stopped`; a provider/rate/budget failure on
+ *   a search-enabled request emits `unavailable` before the terminal error;
+ * - `response.content_part.*`, the `*.done` events and unknown event types
+ *   are ignored; provider query text and continuation state are never kept
+ *   cross-turn;
  * - malformed JSON, a non-object frame or a wrongly typed known field ->
  *   terminal `error` (`MalformedStream`).
  *
@@ -53,11 +67,21 @@
 
 import type { ThinkingLevel } from '../../contracts/index.js';
 import { readProviderAuthority } from '../../contracts/authority.js';
+import { modelWireId } from '../../providers/model-identity.js';
+import { resolveRequestThinking } from '../../providers/capabilities.js';
+import { WEB_SEARCH_LIMITS } from '../../skills/registry.js';
+import { parseOpenAiUrlCitation } from '../../skills/web-search.js';
+import type { WebSearchSourceAnnotation } from '../../skills/types.js';
 import type { ProviderCredentials } from '../credentials.js';
 import { createTransportError, type TransportError } from '../errors.js';
 import type { StreamErrorEvent, StreamEvent, StreamStopReason, StreamUsage } from '../events.js';
-import type { TransportMessageRole, TransportRequest } from '../port.js';
+import { encodeBase64 } from '../base64.js';
+import { normalizeTransportContent, validateTransportMessageParts } from '../parts.js';
+import type { TransportMessage, TransportMessageRole, TransportRequest } from '../port.js';
 import type { SseEvent } from '../sse.js';
+
+/** Versioned typed-part encoder contract (ADR 0009 Decision 6). */
+export const OPENAI_RESPONSES_ENCODER_VERSION = 1 as const;
 
 /** The path appended to the provider base URL. */
 const RESPONSES_SEGMENT = 'responses';
@@ -65,17 +89,32 @@ const RESPONSES_SEGMENT = 'responses';
 /** Input item role: the Responses API has no `tool` message role. */
 export type OpenAiResponsesInputRole = Exclude<TransportMessageRole, 'tool'>;
 
+/** One ordered typed content item in a Responses input item. */
+export type OpenAiResponsesContentPart =
+  | { readonly type: 'input_text'; readonly text: string }
+  | { readonly type: 'input_image'; readonly image_url: string }
+  | { readonly type: 'input_file'; readonly filename: string; readonly file_data: string };
+
 /** One item in the Responses `input` array. */
 export interface OpenAiResponsesInputItem {
   readonly role: OpenAiResponsesInputRole;
-  readonly content: string;
+  readonly content: string | readonly OpenAiResponsesContentPart[];
 }
 
 /** Reasoning request fields, emitted only when fully resolved. */
 export interface OpenAiResponsesReasoning {
   readonly effort: ThinkingLevel;
-  readonly summary: 'auto';
+  readonly summary?: 'auto';
 }
+
+/** Provider-hosted web search tool request shape (ADR 0010). */
+export interface OpenAiResponsesWebSearchTool {
+  readonly type: 'web_search';
+}
+
+export const OPENAI_RESPONSES_WEB_SEARCH_TOOL: OpenAiResponsesWebSearchTool = Object.freeze({
+  type: 'web_search',
+});
 
 /** Request body fields the adapter emits. Unknown fields are never added. */
 export interface OpenAiResponsesBody {
@@ -85,6 +124,8 @@ export interface OpenAiResponsesBody {
   readonly max_output_tokens: number;
   readonly instructions?: string;
   readonly reasoning?: OpenAiResponsesReasoning;
+  readonly tools?: readonly OpenAiResponsesWebSearchTool[];
+  readonly max_tool_calls?: number;
 }
 
 /**
@@ -151,15 +192,55 @@ export function joinOpenAiResponsesUrl(baseUrl: string): string {
  * a provider never receives a reasoning hint the model did not request.
  */
 function reasoningConfig(request: TransportRequest): OpenAiResponsesReasoning | undefined {
-  const { enabled, level } = request.thinking;
-  if (!enabled || level === undefined) {
+  const resolved = resolveRequestThinking(request.provider, request.model, request.thinking);
+  if (resolved.invalid || resolved.mode === 'provider-default' || resolved.native === undefined) {
     return undefined;
   }
-  const declared = request.model.thinking;
-  if (declared === undefined || !Object.prototype.hasOwnProperty.call(declared, level)) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(resolved.native)) {
     return undefined;
   }
-  return { effort: level, summary: 'auto' };
+  return resolved.mode === 'off'
+    ? { effort: resolved.native }
+    : { effort: resolved.native, summary: 'auto' };
+}
+
+function encodeResponsesContent(
+  message: TransportMessage,
+): string | readonly OpenAiResponsesContentPart[] {
+  if (typeof message.content === 'string') {
+    return message.content;
+  }
+  const validation = validateTransportMessageParts(message);
+  if (!validation.ok) {
+    throw new RangeError('Unsupported attachment content part.');
+  }
+  if (message.role !== 'user') {
+    throw new RangeError('Unsupported attachment content part.');
+  }
+  const parts = normalizeTransportContent(message.content);
+  return parts.map((part): OpenAiResponsesContentPart => {
+    if (part.type === 'text') {
+      return { type: 'input_text', text: part.text };
+    }
+    const reference = part.attachment.reference;
+    if (part.type === 'image') {
+      if (reference.format !== 'jpeg' || reference.mimeType !== 'image/jpeg') {
+        throw new RangeError('Unsupported attachment content part.');
+      }
+      return {
+        type: 'input_image',
+        image_url: `data:image/jpeg;base64,${encodeBase64(part.attachment.bytes)}`,
+      };
+    }
+    if (reference.format !== 'pdf' || reference.mimeType !== 'application/pdf') {
+      throw new RangeError('Unsupported attachment content part.');
+    }
+    return {
+      type: 'input_file',
+      filename: reference.filename,
+      file_data: encodeBase64(part.attachment.bytes),
+    };
+  });
 }
 
 function assertMaxOutputTokens(value: number): number {
@@ -193,12 +274,12 @@ export function buildOpenAiResponsesRequest(
 
   const input: OpenAiResponsesInputItem[] = request.messages.map((message) => ({
     role: message.role === 'assistant' ? 'assistant' : 'user',
-    content: message.content,
+    content: encodeResponsesContent(message),
   }));
 
   const maxOutputTokens = assertMaxOutputTokens(request.maxOutputTokens);
   const common = {
-    model: request.model.id,
+    model: modelWireId(request.model),
     input,
     stream: true as const,
     max_output_tokens: maxOutputTokens,
@@ -208,8 +289,29 @@ export function buildOpenAiResponsesRequest(
       ? { ...common, instructions: request.systemPrompt }
       : common;
   const reasoning = reasoningConfig(request);
-  const body: OpenAiResponsesBody =
+  const withReasoning: OpenAiResponsesBody =
     reasoning === undefined ? withInstructions : { ...withInstructions, reasoning };
+  const search = request.search;
+  let body: OpenAiResponsesBody = withReasoning;
+  if (search !== undefined) {
+    if (
+      search.tool !== 'web_search' ||
+      search.skillId !== 'provider-web-search' ||
+      search.skillVersion !== 1 ||
+      search.maxToolCalls !== WEB_SEARCH_LIMITS.maxToolCallsPerTurn ||
+      search.maxWallClockMs !== WEB_SEARCH_LIMITS.maxWallClockMs ||
+      search.maxResponseBytes !== WEB_SEARCH_LIMITS.maxResponseBytes ||
+      search.maxSources !== WEB_SEARCH_LIMITS.maxSources ||
+      search.maxQueryChars !== WEB_SEARCH_LIMITS.maxQueryChars
+    ) {
+      throw new RangeError('Invalid approved web-search request configuration.');
+    }
+    body = {
+      ...withReasoning,
+      tools: [{ type: 'web_search' }],
+      max_tool_calls: search.maxToolCalls,
+    };
+  }
 
   return { url, headers: Object.freeze(headers), body };
 }
@@ -293,15 +395,44 @@ function mapIncompleteReason(reason: unknown): StreamStopReason {
   }
 }
 
+/** Optional search-aware decoder policy (defaults preserve prior behavior). */
+export interface OpenAiResponsesStreamDecoderOptions {
+  /** True when this turn explicitly enabled the approved web-search tool. */
+  readonly searchRequested?: boolean;
+  /** Client-side guard; never allows more than the approved registry bound. */
+  readonly maxToolCalls?: number;
+  /** Maximum validated source annotations accepted per stream. */
+  readonly maxSources?: number;
+}
+
+function isSafeStreamId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 256) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function annotationKey(annotation: WebSearchSourceAnnotation): string {
+  return `${annotation.url}\u0000${annotation.title}\u0000${String(annotation.startIndex)}\u0000${String(annotation.endIndex)}`;
+}
+
 /**
  * Stateful decoder for one OpenAI Responses SSE stream.
  *
  * `push` is fed each parsed `SseEvent` in order and returns the normalized
  * events it produced; `finish` ends the stream and `abort` records an
  * external cancellation. Exactly one terminal `stop` or `error` event is
- * emitted, and nothing is emitted afterwards. Fed events are never retained:
- * only the start flag, the terminal flag, the last stop reason and the opaque
- * final response id are kept.
+ * emitted, and nothing is emitted afterwards. Fed frames are never retained:
+ * only the start/terminal flags, the stop reason, the opaque final response
+ * id, the returned-text length, bounded opaque search-call ids and deduped
+ * source keys are kept. Provider query text, item payloads and error messages
+ * never survive into events.
  */
 export class OpenAiResponsesStreamDecoder {
   private started = false;
@@ -310,6 +441,39 @@ export class OpenAiResponsesStreamDecoder {
   // A true private field keeps the id out of JSON serialization as well as
   // out of events and errors.
   #opaqueResponseId: string | undefined;
+
+  private readonly searchRequested: boolean;
+  private readonly maxToolCalls: number;
+  private readonly maxSources: number;
+  private returnedTextLength = 0;
+  private searchStarted = false;
+  private searchingEmitted = false;
+  private unavailableEmitted = false;
+  private readonly searchCallIds = new Set<string>();
+  private readonly sourceKeys = new Set<string>();
+  private sourceCount = 0;
+
+  constructor(options: OpenAiResponsesStreamDecoderOptions = {}) {
+    const maxToolCalls = options.maxToolCalls ?? WEB_SEARCH_LIMITS.maxToolCallsPerTurn;
+    if (
+      !Number.isSafeInteger(maxToolCalls) ||
+      maxToolCalls < 1 ||
+      maxToolCalls > WEB_SEARCH_LIMITS.maxToolCallsPerTurn
+    ) {
+      throw new RangeError('maxToolCalls must be between 1 and the approved registry bound.');
+    }
+    const maxSources = options.maxSources ?? WEB_SEARCH_LIMITS.maxSources;
+    if (
+      !Number.isSafeInteger(maxSources) ||
+      maxSources < 1 ||
+      maxSources > WEB_SEARCH_LIMITS.maxSources
+    ) {
+      throw new RangeError('maxSources must be between 1 and the approved registry bound.');
+    }
+    this.searchRequested = options.searchRequested === true;
+    this.maxToolCalls = maxToolCalls;
+    this.maxSources = maxSources;
+  }
 
   /**
    * The final provider response id, kept only to correlate logs. It is
@@ -350,6 +514,15 @@ export class OpenAiResponsesStreamDecoder {
         return this.onTextDelta(parsed);
       case 'response.reasoning_summary_text.delta':
         return this.onReasoningSummaryDelta(parsed);
+      case 'response.web_search_call.in_progress':
+      case 'response.web_search_call.searching':
+      case 'response.web_search_call.completed':
+        return this.onWebSearchCallEvent(parsed);
+      case 'response.output_item.added':
+      case 'response.output_item.done':
+        return this.onOutputItem(parsed);
+      case 'response.output_text.annotation.added':
+        return this.onAnnotationEvent(parsed);
       case 'response.completed':
       case 'response.incomplete':
         return this.onResponseEnd(parsed, type === 'response.incomplete');
@@ -361,6 +534,7 @@ export class OpenAiResponsesStreamDecoder {
         this.recordResponseId(response);
         const events: StreamEvent[] = [];
         this.ensureStarted(events);
+        this.appendSearchUnavailable(events);
         events.push({ type: 'error', error: this.mapProviderError(response['error']) });
         this.terminal = true;
         return events;
@@ -372,13 +546,14 @@ export class OpenAiResponsesStreamDecoder {
         }
         const events: StreamEvent[] = [];
         this.ensureStarted(events);
+        this.appendSearchUnavailable(events);
         events.push({ type: 'error', error: this.mapProviderError(parsed['error']) });
         this.terminal = true;
         return events;
       }
       default:
-        // Output-item, content-part, *.done and future event types carry no
-        // normalized event of their own.
+        // Content-part, *.done and future event types carry no normalized
+        // event of their own.
         return [];
     }
   }
@@ -389,6 +564,9 @@ export class OpenAiResponsesStreamDecoder {
     }
     const events: StreamEvent[] = [];
     this.ensureStarted(events);
+    if (this.searchStarted) {
+      events.push({ type: 'search-status', status: 'stopped' });
+    }
     return this.finishWith(events, this.stopReason ?? 'unknown');
   }
 
@@ -402,6 +580,9 @@ export class OpenAiResponsesStreamDecoder {
     }
     const events: StreamEvent[] = [];
     this.ensureStarted(events);
+    if (this.searchRequested || this.searchStarted) {
+      events.push({ type: 'search-status', status: 'stopped' });
+    }
     return this.finishWith(events, 'aborted');
   }
 
@@ -410,6 +591,11 @@ export class OpenAiResponsesStreamDecoder {
     if (typeof delta !== 'string') {
       return this.fail('MalformedStream');
     }
+    const nextLength = this.returnedTextLength + delta.length;
+    if (!Number.isSafeInteger(nextLength)) {
+      return this.fail('MalformedStream');
+    }
+    this.returnedTextLength = nextLength;
     const events: StreamEvent[] = [];
     this.ensureStarted(events);
     if (delta.length > 0) {
@@ -429,6 +615,153 @@ export class OpenAiResponsesStreamDecoder {
       events.push({ type: 'thinking-delta', thinking: delta });
     }
     return events;
+  }
+
+  private onWebSearchCallEvent(parsed: Record<string, unknown>): readonly StreamEvent[] {
+    const itemId = parsed['item_id'];
+    const outputIndex = parsed['output_index'];
+    if (
+      !isSafeStreamId(itemId) ||
+      (outputIndex !== undefined &&
+        (typeof outputIndex !== 'number' || !Number.isSafeInteger(outputIndex) || outputIndex < 0))
+    ) {
+      return this.fail('MalformedStream');
+    }
+    const events: StreamEvent[] = [];
+    if (!this.registerSearchCall(itemId, events)) {
+      return this.failWith(events, 'MalformedStream');
+    }
+    return events;
+  }
+
+  private onOutputItem(parsed: Record<string, unknown>): readonly StreamEvent[] {
+    const item = parsed['item'];
+    if (!isRecord(item) || item['type'] !== 'web_search_call') {
+      return [];
+    }
+    const id = item['id'];
+    const status = item['status'];
+    if (
+      !isSafeStreamId(id) ||
+      (status !== undefined && (typeof status !== 'string' || status.length === 0))
+    ) {
+      return this.fail('MalformedStream');
+    }
+    const events: StreamEvent[] = [];
+    if (!this.registerSearchCall(id, events)) {
+      return this.failWith(events, 'MalformedStream');
+    }
+    return events;
+  }
+
+  private onAnnotationEvent(parsed: Record<string, unknown>): readonly StreamEvent[] {
+    const events: StreamEvent[] = [];
+    this.ensureStarted(events);
+    if (!this.acceptAnnotation(events, parsed['annotation'])) {
+      return this.failWith(events, 'MalformedStream');
+    }
+    return events;
+  }
+
+  private registerSearchCall(itemId: string, events: StreamEvent[]): boolean {
+    this.ensureStarted(events);
+    if (!this.searchCallIds.has(itemId)) {
+      if (this.searchCallIds.size >= this.maxToolCalls) {
+        return false;
+      }
+      this.searchCallIds.add(itemId);
+      // Emit one opaque count event per distinct provider call; no query,
+      // arguments or provider ids leave this decoder.
+      events.push({ type: 'search-call' });
+    }
+    this.searchStarted = true;
+    if (!this.searchingEmitted) {
+      this.searchingEmitted = true;
+      events.push({ type: 'search-status', status: 'searching' });
+    }
+    return true;
+  }
+
+  private acceptAnnotation(events: StreamEvent[], raw: unknown): boolean {
+    const parsed = parseOpenAiUrlCitation(raw, this.returnedTextLength);
+    if (!parsed.ok) {
+      return false;
+    }
+    if (!this.searchStarted) {
+      // A citation bound to no actual provider search call is fabricated.
+      return false;
+    }
+    const key = annotationKey(parsed.value);
+    if (this.sourceKeys.has(key)) {
+      return true;
+    }
+    if (this.sourceCount >= this.maxSources) {
+      return false;
+    }
+    this.sourceKeys.add(key);
+    this.sourceCount += 1;
+    events.push({ type: 'source-annotation', annotation: parsed.value });
+    return true;
+  }
+
+  private collectCompletedOutput(output: unknown, events: StreamEvent[]): boolean {
+    if (output === undefined || output === null) {
+      return true;
+    }
+    if (!Array.isArray(output)) {
+      return false;
+    }
+    // First pass registers any web_search_call items, so a message annotation
+    // later in the same output array is bound to the search that produced it.
+    for (const item of output) {
+      if (!isRecord(item)) {
+        return false;
+      }
+      if (item['type'] !== 'web_search_call') {
+        continue;
+      }
+      const id = item['id'];
+      const status = item['status'];
+      if (
+        !isSafeStreamId(id) ||
+        (status !== undefined && (typeof status !== 'string' || status.length === 0))
+      ) {
+        return false;
+      }
+      if (!this.registerSearchCall(id, events)) {
+        return false;
+      }
+    }
+    for (const item of output) {
+      if (!isRecord(item) || item['type'] !== 'message') {
+        continue;
+      }
+      const content = item['content'];
+      if (content === undefined) {
+        continue;
+      }
+      if (!Array.isArray(content)) {
+        return false;
+      }
+      for (const part of content) {
+        if (!isRecord(part) || part['type'] !== 'output_text') {
+          continue;
+        }
+        const annotations = part['annotations'];
+        if (annotations === undefined) {
+          continue;
+        }
+        if (!Array.isArray(annotations)) {
+          return false;
+        }
+        for (const raw of annotations) {
+          if (!this.acceptAnnotation(events, raw)) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
   }
 
   private onResponseEnd(
@@ -453,6 +786,15 @@ export class OpenAiResponsesStreamDecoder {
 
     const events: StreamEvent[] = [];
     this.ensureStarted(events);
+    if (!this.collectCompletedOutput(response['output'], events)) {
+      return this.failWith(events, 'MalformedStream');
+    }
+    if (this.searchStarted && this.sourceCount === 0) {
+      events.push({
+        type: 'search-status',
+        status: incomplete ? 'stopped' : 'no-sources',
+      });
+    }
     if (usage !== undefined) {
       events.push({ type: 'usage', usage });
     }
@@ -482,6 +824,13 @@ export class OpenAiResponsesStreamDecoder {
     }
   }
 
+  private appendSearchUnavailable(events: StreamEvent[]): void {
+    if ((this.searchRequested || this.searchStarted) && !this.unavailableEmitted) {
+      this.unavailableEmitted = true;
+      events.push({ type: 'search-status', status: 'unavailable' });
+    }
+  }
+
   private finishWith(events: StreamEvent[], reason: StreamStopReason): readonly StreamEvent[] {
     this.terminal = true;
     events.push({ type: 'stop', reason });
@@ -491,6 +840,11 @@ export class OpenAiResponsesStreamDecoder {
   private fail(code: 'MalformedStream'): readonly StreamEvent[] {
     const events: StreamEvent[] = [];
     this.ensureStarted(events);
+    return this.failWith(events, code);
+  }
+
+  private failWith(events: StreamEvent[], code: 'MalformedStream'): readonly StreamEvent[] {
+    this.appendSearchUnavailable(events);
     events.push({ type: 'error', error: createTransportError(code) });
     this.terminal = true;
     return events;

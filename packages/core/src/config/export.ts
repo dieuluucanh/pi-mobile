@@ -2,7 +2,7 @@
  * Secret-free default `config.json` export (F2 Step 16).
  *
  * The exported document is exactly the versioned catalog shape
- * `{ schemaVersion: 1, providers, models }`. Profiles are deliberately absent:
+ * `{ schemaVersion: 2, providers, models }`. Profiles are deliberately absent:
  * F2 has no profile store, the strict catalog schema refuses profile fields,
  * and a separate profile export would need its own versioned contract and
  * parser. Providers keep their canonical `baseUrl`, `api`, `allowLanHttp` and
@@ -29,7 +29,7 @@ import {
 export const CONFIG_EXPORT_FILENAME = 'config.json' as const;
 
 /** Product document version, independent of every storage or Pi version. */
-export const CONFIG_EXPORT_SCHEMA_VERSION = 1 as const;
+export const CONFIG_EXPORT_SCHEMA_VERSION = 2 as const;
 
 /** Machine-stable export failure codes. Additions are deliberate API changes. */
 export type ConfigExportErrorCode =

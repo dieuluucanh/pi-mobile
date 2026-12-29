@@ -17,6 +17,17 @@ const CORE_ENTRY = join(ROOT, 'packages', 'core', 'dist', 'index.js');
 // shell-side suffix in the same bundle instead of a string that cannot exist.
 const CORE_MARKER = '@pi-mobile/core';
 const SHELL_SUFFIX = '::mobile-shell';
+const FORBIDDEN_RELEASE_MARKERS = [
+  'fake-provider',
+  'createFakeProvider',
+  'FAKE_PROVIDER',
+  '127.0.0.1:8787',
+  '127.0.0.1:4173',
+  'scenario-protocol-check',
+  'pi-mobile-e2e-not-a-secret',
+  'fake-saved-provider-secret',
+  'fake-session-provider-secret',
+];
 const CONFIG_DEADLINE_MS = 180_000;
 const EXPORT_DEADLINE_MS = 900_000;
 
@@ -86,6 +97,12 @@ async function assertExportedBundle(tempDir) {
   const matched = [];
   for (const bundle of bundles) {
     const bytes = await readFile(join(tempDir, bundle));
+    for (const marker of FORBIDDEN_RELEASE_MARKERS) {
+      assert.ok(
+        !bytes.includes(Buffer.from(marker)),
+        `Android bundle ${bundle} contains test-only marker "${marker}"`,
+      );
+    }
     if (bytes.includes(Buffer.from(CORE_MARKER)) && bytes.includes(Buffer.from(SHELL_SUFFIX))) {
       matched.push(bundle);
     }

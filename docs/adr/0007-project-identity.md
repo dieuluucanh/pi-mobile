@@ -26,7 +26,7 @@ and the title/provenance defect — so the whole shape is decided once here inst
 
 This is a proposal. Nothing is adopted until the owner records a disposition.
 
-## Decision (proposed — pending the owner's recorded disposition)
+## Decision (approved — owner disposition recorded 2026-12-28)
 
 1. **Workspace stays the portable security and export boundary.** Projects are a lightweight
    grouping **inside** one workspace document. There is no project-level export, encryption scope,

@@ -1,14 +1,18 @@
 # Dependency review packet (plan step 3 / checklist 0.2)
 
-Status: **owner disposition recorded 2026-12-28** (see `docs/acceptance/family-chat.md` Entry 20):
-`fflate` and `expo-document-picker` approved with exact pins to be resolved at the single reviewed
-install, `expo-file-system` `19.0.24` approved as a direct declaration, and the `expo-image-picker`
-/ `expo-local-authentication` deferrals confirmed; no new Markdown/PWA dependency. The reviewed
-install has **not yet run** and the lockfile remains frozen until it does. This original packet
-changed no manifest, no lockfile, no
-`pnpm-workspace.yaml`, no `.npmrc` (none exists and none was created), and ran
-no `pnpm add`/`install`/`fetch`/`view`. It made **no network or registry
-contact of any kind**; every version fact below comes from repository files.
+Status: **owner disposition recorded 2026-12-28 and single reviewed install executed 2026-12-28**
+(see `docs/acceptance/family-chat.md` Entry 20 and Entry 31): `fflate` and
+`expo-document-picker` approved with exact pins resolved at the single reviewed install,
+`expo-file-system` `19.0.24` approved as a direct declaration, and the `expo-image-picker` /
+`expo-local-authentication` deferrals confirmed; no new Markdown/PWA dependency. The reviewed
+install has now run as one command; resolved pins are `fflate` **0.8.4** (MIT, no runtime
+dependencies) and `expo-document-picker` **14.0.8** (MIT, SDK 54 module, zero runtime
+dependencies), and `expo-file-system` **19.0.24** is declared directly with no new locked version.
+The original packet (before Entry 31) changed no manifest, no lockfile, no `pnpm-workspace.yaml`, no
+`.npmrc`, and ran no `pnpm add`/`install`/`fetch`/`view`; the install recorded in Entry 31 changed
+only the two manifests, the lockfile and this packet, and made registry metadata/install contact
+only for these approved packages. `onlyBuiltDependencies` remains `[]`, no `.npmrc` exists or was
+created, and every resolved version/integrity/license/script fact is recorded below.
 
 Governance: `AGENTS.md` §"Network, dependencies and lifecycle scripts" and
 ADR 0001 (exact pins, `saveExact`, `engineStrict`, `onlyBuiltDependencies: []`,
@@ -62,11 +66,11 @@ as a **declared** dependency with its version basis in the lockfile.
 | --- | ----------------------------------------------- | ---------------------------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | 1   | Safe Markdown transcripts (step 13)             | In-repo restricted renderer, zero new deps                       | ELIMINATED-NO-DEP            | None — approve the no-dependency design implicitly by leaving it unvetoed                                            |
 | 2   | Safe Markdown transcripts (step 13)             | `marked` / `dompurify` / `react-markdown`                        | REJECTED-USE-EXISTING        | None — plan steps 7/13 forbid a new UI dependency; React text rendering is the existing safe substrate               |
-| 3   | `workspace.zip` read/write (step 21)            | `fflate` (deflate + CRC, pure JS)                                | PROPOSED (recommended)       | approve-with-pin — owner resolves the exact version offline at the single reviewed install (UNRESOLVED-OFFLINE)      |
+| 3   | `workspace.zip` read/write (step 21)            | `fflate` (deflate + CRC, pure JS)                                | APPROVED-INSTALLED           | installed at exactly **0.8.4** (MIT, zero deps, no install scripts); Entry 31 records evidence                       |
 | 4   | `workspace.zip` read/write (step 21)            | In-repo store-only ZIP container                                 | ELIMINATED-NO-DEP (fallback) | Needed only if #3 is rejected; accept reduced interop/robustness instead                                             |
-| 5   | Native document picking (steps 19–20)           | `expo-document-picker`                                           | PROPOSED                     | approve-with-pin — UNRESOLVED-OFFLINE (SDK 54 version not in lockfile)                                               |
+| 5   | Native document picking (steps 19–20)           | `expo-document-picker`                                           | APPROVED-INSTALLED           | installed at exactly **14.0.8** (MIT, SDK 54 `~14.0.8`, no install scripts); Entry 31 records native/guard evidence  |
 | 6   | Native media picking (steps 19–20)              | `expo-image-picker`                                              | DEFERRED                     | None now — C6 keeps `clip.mp4`/`voice.m4a` blocked; revisit only if D-files (ADR 0009) approves media in-app picking |
-| 7   | Native file save/read for exports (steps 19/21) | Declare `expo-file-system` as a direct dependency at **19.0.24** | PROPOSED                     | approve declaration — exact pin **resolved offline** (version already pinned as a transitive in `pnpm-lock.yaml`)    |
+| 7   | Native file save/read for exports (steps 19/21) | Declare `expo-file-system` as a direct dependency at **19.0.24** | APPROVED-DECLARED            | declared directly at **19.0.24**; declaration-only lockfile delta, no new locked version or transitive change        |
 | 8   | PWA icons/manifest/SW (step 26)                 | `vite-plugin-pwa` / `workbox`                                    | REJECTED-USE-EXISTING        | None — plain static files + hand-written service worker + existing `vite` 7.3.8 suffice                              |
 | 9   | PWA icons/manifest/SW (step 26)                 | Plain files, no tooling                                          | ELIMINATED-NO-DEP            | Asset rights/licensing per file remains a step-26 content review, not a dependency review                            |
 | 10  | Lock/biometric (step 22)                        | `expo-local-authentication`                                      | DEFERRED                     | None now — commission the lock key-model ADR first (ADR 0006 Decision 7 records that none is proposed)               |
@@ -151,12 +155,14 @@ maintained variably, Node-stream shims), `archiver`/`unzipper`/`yauzl`
 (Node-only stream stacks — wrong fit for browser/Hermes), `adm-zip` (no
 streaming, weaker bomb posture).
 
-**Exact pin: UNRESOLVED-OFFLINE — owner must resolve during the reviewed
-install step.** No `fflate` entry exists in `pnpm-lock.yaml` and this row is
-forbidden from contacting a registry, so inventing a version number is
-prohibited. The single reviewed install resolves and records the exact version
-(`saveExact: true` ensures no range), and the lockfile delta is reviewed as its
-own change.
+**Exact pin: RESOLVED AND INSTALLED — `fflate` 0.8.4** (MIT; registry
+`dist.integrity` `sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==`).
+The package declares **zero runtime dependencies, zero peer dependencies and no
+preinstall/install/postinstall lifecycle script** (only metadata `prepack`/build/test scripts that do
+not run on a registry tarball install). Declared in `packages/storage/package.json` at exact
+`0.8.4` (`saveExact: true`); the lockfile adds only the importer entry, the
+`packages` entry and the `snapshots` entry `fflate@0.8.4: {}`. Entry 31 records the single reviewed
+install and lockfile delta.
 
 **Option B (fallback, ELIMINATED-NO-DEP if chosen): in-repo store-only ZIP.**
 ZIP "stored" entries need only a byte-layout writer plus CRC-32 (a ~40-line
@@ -201,11 +207,20 @@ below; its photo-library path **does** require the scoped media permission and
 an iOS usage description, a worse least-privilege story for PDF+JPEG-first);
 Expo File System "directory download" (no pickers); a native module in-repo
 (rejected: unreviewed native code, far higher audit cost than a first-party
-Expo module). Exact pin: **UNRESOLVED-OFFLINE — owner must resolve during the
-reviewed install step**; the SDK 54 release version of this module is not in
-`pnpm-lock.yaml`, and only the owner's install step may resolve it. Note:
-installing it changes the Expo native module manifest — the `check:expo` probe
-and `export:android` rehearsal must be re-run as part of the approving change.
+Expo module). Exact pin: **RESOLVED AND INSTALLED — `expo-document-picker` 14.0.8** (MIT;
+registry `dist.integrity`
+`sha512-3tyQKpPqWWFlI8p9RiMX1+T1Zge5mEKeBuXWp1h8PEItFMUDSiOJbQ112sfdC6Hxt8wSxreV9bCRl/NgBdt+fA==`),
+matching the installed `expo@54.0.38` `bundledNativeModules.json` SDK 54 range `~14.0.8`. It
+declares **zero runtime dependencies**, one peer (`expo: "*"` already satisfied by
+`expo@54.0.38`), and no preinstall/install/postinstall lifecycle script; its package metadata
+`prepare` script is the same `expo-module prepare` pattern as the already-installed SDK modules and
+is not executed for registry tarballs by pnpm (`onlyBuiltDependencies` stays `[]`). Declared in
+`apps/mobile/package.json` at exact `14.0.8`; the lockfile adds only the importer/packages/snapshot
+entry keyed `14.0.8(expo@54.0.38)` with no new transitive package. Native impact: it adds the
+first-party Expo document-picker Android/iOS module to the Expo config and Android export; it grants
+no standing storage/media permission (SAF/document-browser one-shot selection) and adds no
+package-specific config. `check:expo` and the full serial offline verification block were re-run in
+Entry 31.
 
 **`expo-image-picker` — DEFERRED.** Purpose would be camera/photo-library
 media. Today's approved file set (PDF+JPEG) is covered by the document picker;
@@ -225,16 +240,17 @@ installed — as a **transitive dependency of `expo@54.0.38` only**. Importing i
 from app code without declaring it would be a phantom-dependency change hidden
 inside a future diff.
 
-**Proposal (PROPOSED): declare `expo-file-system` at exactly `19.0.24`.**
-Exact pin: **RESOLVED OFFLINE** — basis: `pnpm-lock.yaml` pins
-`expo-file-system@19.0.24` as the SDK 54 resolution (its full peer-resolved
-entry and integrity are already recorded), so declaring that exact version
-adds **no new version to the tree**; the lockfile delta is a declaration-only
-delta. License/impact: same first-party Expo module already shipped in today's
-bundles — zero new bundle weight, zero new native code, zero new permissions
-(app-scoped document/cache files only; no storage permission on modern
-Android). Lifecycle scripts: none required; `onlyBuiltDependencies` stays
-empty. Supply chain: nothing new enters the tree.
+**Disposition: DECLARED DIRECTLY at exactly `19.0.24` (approved and installed).**
+Exact pin: **RESOLVED AND INSTALLED** — basis: `pnpm-lock.yaml` already pins
+`expo-file-system@19.0.24` as the SDK 54 resolution (full peer-resolved entry and integrity
+`sha512-hZs0Ng+coNjx7YJ8MPwfJpoU1SRul6OZ9LZycFzozUeoR+denbyr944YrMP9NVn+Zf1tdC7p0K0zgah3ZySOYg==`),
+and declaring that exact version in `apps/mobile/package.json` added only the importer entry with
+**no new locked version, no new package entry and no new transitive package** (declaration-only
+delta). License/impact: MIT, same first-party Expo module already shipped in today's bundles — zero
+new bundle weight, zero new native code, zero new permissions (app-scoped document/cache files
+only; no storage permission on modern Android). Lifecycle scripts: none executed for registry
+installs; its metadata `prepare` is the standard `expo-module prepare` pattern and
+`onlyBuiltDependencies` stays empty. Supply chain: nothing new enters the tree.
 
 **Verdict.** Approve as a declaration hygiene change (lowest-risk item in this
 packet); if rejected, steps 19/21 must find an owner-approved alternative
@@ -306,6 +322,29 @@ access).
    `check:expo`, `check:dist`, `check:purity`, `lint`, `typecheck`, `test` —
    offline, and the Expo Android export rehearsal for any native-module change.
 
+### Install execution record (row 11, 2026-12-28)
+
+- **Single command:** `corepack pnpm install --no-frozen-lockfile --reporter=append-only` run from
+  the repository root after declaring the approved exact pins in the two manifests; exit **0**, 7.8 s
+  (pnpm 10.34.9, Node 24.22.2).
+- **Lockfile delta (`pnpm-lock.yaml`, +23/-0):** importer `apps/mobile` adds
+  `expo-document-picker` `14.0.8` → `14.0.8(expo@54.0.38)` and `expo-file-system` `19.0.24` →
+  `19.0.24(expo@54.0.38)(react-native@0.81.5(...))`; importer `packages/storage` adds `fflate`
+  `0.8.4` → `0.8.4`; packages/snapshots add only `expo-document-picker@14.0.8` and `fflate@0.8.4`.
+  `expo-file-system@19.0.24` package/snapshot entries are byte-unchanged; no other version, integrity,
+  peer or transitive entry was added or altered.
+- **Transitive delta:** none beyond the two added direct packages (fflate zero deps;
+  expo-document-picker peer `expo` only, already present). No deferred package (`expo-image-picker`,
+  `expo-local-authentication`, Markdown/PWA/workbox) appears in the delta.
+- **Scripts:** neither added package executed an install script. pnpm reported its existing
+  ignored-build notice for the pre-existing vite/vitest transitive `esbuild@0.28.2
+(node install.js)`; `onlyBuiltDependencies` remains `[]`, so no script was granted or run. No
+  approved package demanded a lifecycle grant.
+- **Hygiene:** `pnpm-workspace.yaml` unchanged (`nodeLinker: hoisted`, `engineStrict: true`,
+  `saveExact: true`, `onlyBuiltDependencies: []`); no project `.npmrc` was created or changed; no
+  other manifest or package was added. `docs/acceptance/family-chat.md` Entry 31 records the
+  verification commands, exit codes, timings and next eligible task.
+
 ## What must NOT happen meanwhile
 
 - Steps 19–20 may build the web chooser and the entire encrypted attachment
@@ -322,6 +361,7 @@ access).
   seam without rework.
 - No code may `import 'expo-file-system'` (or any other transitive-only
   package) before #7 is approved as a declaration.
-- Until an approved install runs, the lockfile stays frozen; running
-  `pnpm add`/`install`/`fetch` or editing any manifest remains forbidden for
-  every other row and step.
+- The approved single reviewed install has now run (Entry 31). From this point the
+  lockfile is frozen again for every other row and step; running
+  `pnpm add`/`install`/`fetch` or editing any manifest remains forbidden until a
+  new reviewed dependency change is approved.

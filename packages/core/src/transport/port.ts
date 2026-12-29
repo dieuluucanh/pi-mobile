@@ -12,21 +12,46 @@
  * for a caller bug (for example a handler that throws).
  */
 
+import type { PortableAttachmentReference } from '../attachments/types.js';
 import type { ModelDocument, ProviderDocument, ThinkingLevel } from '../contracts/index.js';
+import type { WebSearchTransportConfig } from '../skills/web-search.js';
 import type { StreamEvent } from './events.js';
 
 /** Ordered conversation messages. The system prompt is carried separately. */
 export type TransportMessageRole = 'user' | 'assistant' | 'tool';
 
+/** Validated attachment bytes resolved at Send for one portable reference. */
+export interface TransportAttachment {
+  readonly reference: PortableAttachmentReference;
+  readonly bytes: Uint8Array;
+}
+
+/** One ordered, validated typed content part. */
+export type TransportContentPart =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly attachment: TransportAttachment }
+  | { readonly type: 'file'; readonly attachment: TransportAttachment };
+
+/**
+ * Text-only messages keep their string form for byte-compatible request
+ * bodies and old payloads; messages carrying files use ordered typed parts.
+ */
+export type TransportMessageContent = string | readonly TransportContentPart[];
+
 export interface TransportMessage {
   readonly role: TransportMessageRole;
-  readonly content: string;
+  readonly content: TransportMessageContent;
 }
 
 /** Resolved thinking request. Protocol-specific budgets stay in the adapter. */
 export interface TransportThinking {
   readonly enabled: boolean;
   readonly level?: ThinkingLevel;
+  /** Explicit provider-native Off/Default distinction when needed by an encoder. */
+  readonly mode?: 'provider-default' | 'off' | 'enabled';
+  readonly native?: string;
+  /** True when a saved selection was not offered by the selected model. */
+  readonly invalid?: boolean;
 }
 
 export interface TransportRequest {
@@ -46,6 +71,12 @@ export interface TransportRequest {
   readonly signal: AbortSignal;
   /** Opaque caller-assigned id used to correlate logs and events. */
   readonly correlationId: string;
+  /**
+   * Present only after the dedicated per-turn resolver approved the one
+   * reviewed provider-hosted web-search skill for this turn. Absent keeps
+   * the request body byte-compatible and emits no search tool.
+   */
+  readonly search?: WebSearchTransportConfig;
 }
 
 export interface StreamHandlers {
